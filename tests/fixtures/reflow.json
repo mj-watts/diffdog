@@ -1,0 +1,10 @@
+{
+  "aligned_lines": [[0,0],[1,1],[null,2],[null,3],[null,4],[2,5],[3,6]],
+  "chunks": [[
+    {"rhs":{"line_number":3,"changes":[{"start":2,"end":4,"content":"20","highlight":"keyword"}]}},
+    {"lhs":{"line_number":1,"changes":[{"start":15,"end":17,"content":"10","highlight":"keyword"}]},"rhs":{"line_number":1,"changes":[]}}
+  ]],
+  "language":"Rust",
+  "path":"demo.rs",
+  "status":"changed"
+}
