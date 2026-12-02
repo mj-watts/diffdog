@@ -1,8 +1,8 @@
-use super::{App, file_tree::FileRow, history::reference_popup_id, jobs::REFRESHING};
+use super::{RepoView, file_tree::FileRow, history::reference_popup_id, jobs::REFRESHING};
 use crate::navigation::{self, Direction, Routes, Target};
 use eframe::egui;
 
-impl App {
+impl RepoView {
     pub(super) fn navigate(&mut self, ctx: &egui::Context) {
         let arrows = std::mem::take(&mut self.arrows);
         if self.repo.is_none() || self.pending == Some(REFRESHING) || egui::Popup::is_any_open(ctx)
@@ -84,7 +84,7 @@ impl App {
                     self.reference_cursor = Some(self.reference);
                 }
             }
-            Target::Open => self.pick_repository(ctx),
+            Target::Open => self.open_requested = true,
             Target::WorkingTree if self.has_working_tree => self.select_working_tree(ctx),
             Target::Commit(i) if i < self.commits.len() => self.select_history_commit(ctx, i),
             Target::File(i) if i < self.files.len() && self.file != Some(i) => {
@@ -155,7 +155,7 @@ mod tests {
             body: String::new(),
         };
         let ctx = egui::Context::default();
-        let mut app = App::with_engine(Err("unused".into()));
+        let mut app = RepoView::with_engine(Err("unused".into()));
         app.repo = Some(Repo(PathBuf::from(".")));
         app.commits = vec![commit("a"), commit("b"), commit("c")];
         app.keyboard = Some(Target::Commit(0));
@@ -199,7 +199,7 @@ mod tests {
     fn space_and_return_open_the_branch_dropdown() {
         for activation in [egui::Key::Space, egui::Key::Enter] {
             let ctx = egui::Context::default();
-            let mut app = App::with_engine(Err("unused".into()));
+            let mut app = RepoView::with_engine(Err("unused".into()));
             app.repo = Some(Repo(PathBuf::from(".")));
             app.refs = ["Current checkout (main)", "Branch: main"]
                 .map(|name| Ref {

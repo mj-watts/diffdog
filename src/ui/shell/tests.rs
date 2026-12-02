@@ -3,8 +3,41 @@ use crate::ui::test_support::collect_text;
 use eframe::egui::{FontId, pos2};
 
 #[test]
+fn plus_and_refresh_have_matching_size_and_right_alignment() {
+    use crate::ui::tab_strip;
+    let ctx = egui::Context::default();
+    ctx.run_ui(egui::RawInput::default(), |ui| {
+        let frame = egui::Frame::side_top_panel(ui.style());
+        let plus = egui::Panel::top("tabs")
+            .frame(frame)
+            .show(ui, |ui| {
+                let strip = tab_strip::show(ui, std::iter::empty(), 0, false, false);
+                ui.ctx().read_response(strip.controls[0]).unwrap().rect
+            })
+            .inner;
+        let refresh = egui::Panel::top("toolbar")
+            .frame(frame)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.button("Open Repository…").clicked();
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.add_enabled_ui(true, refresh_icon).inner.rect
+                    })
+                    .inner
+                })
+                .inner
+            })
+            .inner;
+        assert_eq!(plus.size(), refresh.size());
+        assert_eq!(plus.center().x, refresh.center().x);
+    })
+    .textures_delta
+    .clear();
+}
+
+#[test]
 fn main_pane_headings_share_a_padded_top_edge() {
-    let app = App::with_engine(Err("Not needed by this fixture".into()));
+    let app = RepoView::with_engine(Err("Not needed by this fixture".into()));
     let ctx = egui::Context::default();
     ctx.run_ui(egui::RawInput::default(), |ui| {
         let history_frame = app.pane_frame(ui, Pane::History, egui::Frame::side_top_panel);
@@ -127,7 +160,7 @@ fn system_sans_renders_ui_text_without_changing_the_code_font() {
 
 #[test]
 fn only_the_focused_pane_is_tinted_slightly_toward_the_primary_color() {
-    let mut app = App::with_engine(Err("unused".into()));
+    let mut app = RepoView::with_engine(Err("unused".into()));
     let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
         let base = egui::Frame::side_top_panel(ui.style()).fill;
         let primary = ui.visuals().selection.bg_fill;

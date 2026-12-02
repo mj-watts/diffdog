@@ -1,5 +1,5 @@
 use super::{
-    App,
+    RepoView,
     file_tree::FILE_ROW_HEIGHT,
     history_preview::{PreviewAnchor, PreviewGeometry, PreviewHover, details::show_commit_preview},
     jobs::{LOADING_HISTORY, REFRESHING},
@@ -11,7 +11,7 @@ use crate::{
 };
 use eframe::egui::{self, Atom, AtomExt, RichText, ScrollArea, Ui, vec2};
 
-impl App {
+impl RepoView {
     pub(super) fn history_panel(&mut self, ui: &mut Ui) {
         if self.pending == Some(REFRESHING) {
             ui.disable();
@@ -193,7 +193,7 @@ impl App {
             let mut open = visible && !escape;
             let opening = open;
             let changes = self.history_preview.changes(ui.ctx(), repo, commit);
-            let id = egui::Id::unique(("commit-preview-size-v2", geometry.compact));
+            let id = egui::Id::unique(("commit-preview-size-v2", self.id, geometry.compact));
             if let Some(shown) = egui::Window::new("Commit preview")
                 .id(id)
                 .order(egui::Order::Foreground)

@@ -1,11 +1,11 @@
-use super::{App, jobs::Loaded};
+use super::{RepoView, jobs::Loaded};
 use crate::{
     git::{Comparison, Repo, WorkingFile, WorkingSide},
     structural,
 };
 use eframe::egui;
 
-impl App {
+impl RepoView {
     pub(super) fn choose_commit(&mut self, ctx: &egui::Context, index: usize, parent: usize) {
         self.selected = Some(index);
         self.parent = parent;

@@ -1,5 +1,5 @@
 use super::{
-    App,
+    RepoView,
     file_tree::{FileRow, group_files},
     history_preview::HistoryPreview,
     working_tree::WorkingBytes,
@@ -25,7 +25,7 @@ pub(super) enum Loaded {
     Patch(Result<String>),
 }
 
-impl App {
+impl RepoView {
     pub(super) fn work(
         &mut self,
         ctx: &egui::Context,
