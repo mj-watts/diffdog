@@ -161,6 +161,37 @@ pub fn view(
     }
 }
 
+pub fn working_view(
+    engine: Result<Engine, String>,
+    repo: &Repo,
+    file: &crate::git::WorkingFile,
+    side: crate::git::WorkingSide,
+    content: Result<&crate::git::WorkingContent, &str>,
+) -> View {
+    let rendered = content
+        .map_err(|error| anyhow::anyhow!("{error}"))
+        .and_then(|content| {
+            let path = if content.after.is_some() {
+                &file.path
+            } else {
+                file.old_path(side)
+            };
+            view_bytes(
+                engine,
+                path,
+                content.before.as_deref().unwrap_or_default(),
+                content.after.as_deref().unwrap_or_default(),
+            )
+        });
+    match rendered {
+        Ok(view) => view,
+        Err(error) => View::Raw {
+            reason: format!("{error:#}"),
+            patch: repo.working_patch(file, side, content),
+        },
+    }
+}
+
 pub struct FullFile {
     pub label: String,
     pub rows: Vec<Row>,
@@ -174,19 +205,33 @@ pub fn full_file(engine: Result<Engine, String>, repo: &Repo, file: &File) -> Re
     let new = repo
         .blob(file.new.as_ref())
         .context("Could not load the after revision")?;
+    full_bytes(
+        engine,
+        &file.old_path,
+        &file.new_path,
+        file.old.as_ref().map(|_| old.as_slice()),
+        file.new.as_ref().map(|_| new.as_slice()),
+    )
+}
+
+pub fn full_bytes(
+    engine: Result<Engine, String>,
+    old_path: &OsStr,
+    new_path: &OsStr,
+    before: Option<&[u8]>,
+    after: Option<&[u8]>,
+) -> Result<FullFile> {
+    let old = before.unwrap_or_default();
+    let new = after.unwrap_or_default();
     ensure!(
         !old.contains(&0) && !new.contains(&0),
         "Binary files cannot be shown in the source viewer"
     );
-    let old_text = std::str::from_utf8(&old).context("Before revision is not UTF-8 text")?;
-    let new_text = std::str::from_utf8(&new).context("After revision is not UTF-8 text")?;
-    let path = if file.new.is_some() {
-        &file.new_path
-    } else {
-        &file.old_path
-    };
-    let (label, rows) = if file.old.is_none() || file.new.is_none() {
-        let before = file.new.is_none();
+    let old_text = std::str::from_utf8(old).context("Before revision is not UTF-8 text")?;
+    let new_text = std::str::from_utf8(new).context("After revision is not UTF-8 text")?;
+    let path = if after.is_some() { new_path } else { old_path };
+    let (label, rows) = if before.is_none() || after.is_none() {
+        let before = after.is_none();
         let text = if before { old_text } else { new_text };
         let label = if before { "Deleted file" } else { "Added file" };
         (
@@ -201,11 +246,11 @@ pub fn full_file(engine: Result<Engine, String>, repo: &Repo, file: &File) -> Re
     } else {
         let compared = match engine {
             Ok(engine) => {
-                let report = engine.compare(path, &old, &new);
+                let report = engine.compare(path, old, new);
                 if report.as_ref().is_ok_and(|r| r.language == "Binary") {
                     bail!("Binary files cannot be shown in the source viewer");
                 }
-                report.and_then(|report| render_report(report, &old, &new))
+                report.and_then(|report| render_report(report, old, new))
             }
             Err(error) => Err(anyhow::Error::msg(error)),
         };
@@ -227,14 +272,8 @@ pub fn full_file(engine: Result<Engine, String>, repo: &Repo, file: &File) -> Re
         }
     };
     let syntax = [
-        crate::syntax::highlight(
-            &file.old_path,
-            rows.iter().filter_map(|row| row.old.as_ref()),
-        ),
-        crate::syntax::highlight(
-            &file.new_path,
-            rows.iter().filter_map(|row| row.new.as_ref()),
-        ),
+        crate::syntax::highlight(old_path, rows.iter().filter_map(|row| row.old.as_ref())),
+        crate::syntax::highlight(new_path, rows.iter().filter_map(|row| row.new.as_ref())),
     ];
     Ok(FullFile {
         label,
@@ -286,6 +325,20 @@ fn build_view(engine: Result<Engine, String>, repo: &Repo, file: &File) -> Resul
     let new = repo
         .blob(file.new.as_ref())
         .context("After image unavailable for side-by-side diff")?;
+    let display_path = if file.new.is_some() {
+        &file.new_path
+    } else {
+        &file.old_path
+    };
+    view_bytes(engine, display_path, &old, &new)
+}
+
+fn view_bytes(
+    engine: Result<Engine, String>,
+    path: &OsStr,
+    old: &[u8],
+    new: &[u8],
+) -> Result<View> {
     if old == new {
         return Ok(View::Notice(
             "No file content changes. Use the Git patch for file details.".into(),
@@ -294,13 +347,8 @@ fn build_view(engine: Result<Engine, String>, repo: &Repo, file: &File) -> Resul
     let engine = engine
         .map_err(anyhow::Error::msg)
         .context("Structural engine unavailable")?;
-    let display_path = if file.new.is_some() {
-        &file.new_path
-    } else {
-        &file.old_path
-    };
-    let report = engine.compare(display_path, &old, &new)?;
-    render_report(report, &old, &new)
+    let report = engine.compare(path, old, new)?;
+    render_report(report, old, new)
 }
 
 fn render_report(report: Report, old: &[u8], new: &[u8]) -> Result<View> {

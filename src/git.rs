@@ -1,9 +1,11 @@
-use crate::process::run;
+use crate::process::{run, run_diff};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     ffi::{OsStr, OsString},
+    fs,
+    io::Read,
     os::unix::ffi::OsStrExt,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::Command,
 };
 
@@ -15,7 +17,7 @@ pub const MAX_BLOB: usize = 512 * 1024;
 #[derive(Clone, Debug)]
 pub struct Repo(pub PathBuf);
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Ref {
     pub name: String,
     pub target: String,
@@ -70,6 +72,86 @@ impl File {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WorkingSide {
+    Staged,
+    Unstaged,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct WorkingContent {
+    pub before: Option<Vec<u8>>,
+    pub after: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WorkingFile {
+    pub index: u8,
+    pub worktree: u8,
+    pub path: OsString,
+    pub original: Option<OsString>,
+}
+
+impl WorkingFile {
+    pub fn label(&self) -> String {
+        if let Some(original) = &self.original {
+            format!(
+                "{} → {}",
+                original.to_string_lossy(),
+                self.path.to_string_lossy()
+            )
+        } else {
+            self.path.to_string_lossy().into_owned()
+        }
+    }
+
+    pub fn code(&self, side: WorkingSide) -> u8 {
+        match side {
+            WorkingSide::Staged if self.index == b'?' || self.conflicted() => b' ',
+            WorkingSide::Staged => self.index,
+            WorkingSide::Unstaged => self.worktree,
+        }
+    }
+
+    pub fn default_side(&self) -> WorkingSide {
+        if self.code(WorkingSide::Unstaged) != b' ' {
+            WorkingSide::Unstaged
+        } else {
+            WorkingSide::Staged
+        }
+    }
+
+    pub fn old_path(&self, side: WorkingSide) -> &OsStr {
+        if matches!(self.code(side), b'R' | b'C')
+            && let Some(path) = &self.original
+        {
+            return path;
+        }
+        &self.path
+    }
+
+    pub fn row(&self) -> File {
+        File {
+            status: if self.conflicted() {
+                "U".into()
+            } else {
+                (self.code(self.default_side()) as char).to_string()
+            },
+            old_path: self.original.as_ref().unwrap_or(&self.path).clone(),
+            new_path: self.path.clone(),
+            old: None,
+            new: None,
+        }
+    }
+
+    pub fn conflicted(&self) -> bool {
+        matches!(
+            [self.index, self.worktree],
+            [b'U', _] | [_, b'U'] | [b'A', b'A'] | [b'D', b'D']
+        )
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Comparison {
     pub commit: String,
@@ -112,6 +194,8 @@ impl Repo {
                 "--literal-pathspecs",
                 "-c",
                 "core.quotePath=true",
+                "-c",
+                "core.fsmonitor=false",
             ]);
         cmd
     }
@@ -119,6 +203,153 @@ impl Repo {
     fn text<const N: usize>(&self, args: [&str; N]) -> Result<String> {
         let output = run(self.command().args(args), MAX_METADATA)?;
         Ok(String::from_utf8_lossy(&output).into_owned())
+    }
+
+    pub fn is_bare(&self) -> Result<bool> {
+        Ok(self.text(["rev-parse", "--is-bare-repository"])?.trim() == "true")
+    }
+
+    pub fn working_files(&self) -> Result<Vec<WorkingFile>> {
+        let bytes = run(
+            self.command().args([
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=all",
+                "--renames",
+                "--ignore-submodules=dirty",
+            ]),
+            MAX_METADATA,
+        )?;
+        parse_working_files(&bytes)
+    }
+
+    pub fn working_content(&self, file: &WorkingFile, side: WorkingSide) -> Result<WorkingContent> {
+        ensure!(
+            !file.conflicted(),
+            "This file has unresolved merge conflicts"
+        );
+        let code = file.code(side);
+        ensure!(code != b' ', "No changes in this comparison");
+        let before = if matches!(code, b'A' | b'?') {
+            None
+        } else {
+            let path = file.old_path(side);
+            let command = match side {
+                WorkingSide::Staged => &["ls-tree", "-z", "HEAD", "--"][..],
+                WorkingSide::Unstaged => &["ls-files", "--stage", "-z", "--"][..],
+            };
+            Some(self.path_blob(command, path, side)?)
+        };
+        let after = if code == b'D' {
+            None
+        } else {
+            Some(match side {
+                WorkingSide::Staged => self.path_blob(
+                    &["ls-files", "--stage", "-z", "--"],
+                    &file.path,
+                    WorkingSide::Unstaged,
+                )?,
+                WorkingSide::Unstaged => read_worktree_file(&self.0, Path::new(&file.path))?,
+            })
+        };
+        Ok(WorkingContent { before, after })
+    }
+
+    fn path_blob(&self, command: &[&str], path: &OsStr, source: WorkingSide) -> Result<Vec<u8>> {
+        let output = run(self.command().args(command).arg(path), MAX_METADATA)?;
+        let mut records = output.split_terminator_nul();
+        let record = records
+            .next()
+            .context("File revision no longer available")?;
+        let separator = record
+            .iter()
+            .position(|&c| c == b'\t')
+            .context("Invalid Git entry")?;
+        ensure!(
+            records.next().is_none() && &record[separator + 1..] == path.as_bytes(),
+            "Expected a single Git file entry"
+        );
+        let metadata = std::str::from_utf8(&record[..separator])?;
+        let parts: Vec<_> = metadata.split_ascii_whitespace().collect();
+        let (mode, oid) = match (source, parts.as_slice()) {
+            (WorkingSide::Staged, [mode, "blob", oid])
+            | (WorkingSide::Unstaged, [mode, oid, "0"]) => (*mode, *oid),
+            _ => bail!("Not a regular Git file revision"),
+        };
+        self.blob(Some(&Entry {
+            mode: mode.into(),
+            oid: oid.into(),
+        }))
+    }
+
+    pub fn working_patch(
+        &self,
+        file: &WorkingFile,
+        side: WorkingSide,
+        content: Result<&WorkingContent, &str>,
+    ) -> Result<String> {
+        if side == WorkingSide::Staged && !file.conflicted() {
+            let mut command = self.command();
+            command.args([
+                "diff",
+                "--cached",
+                "--patch",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-relative",
+                "--ignore-submodules=none",
+                "--submodule=short",
+                "-M",
+                "-l1000",
+                "--",
+            ]);
+            command.args([file.old_path(side), &file.path]);
+            return Ok(decode(&run(&mut command, MAX_PATCH)?));
+        }
+        if file.conflicted() {
+            bail!("Resolve this file’s merge conflicts before comparing its changes");
+        }
+        let content = content.map_err(|error| anyhow::anyhow!("{error}"))?;
+        // No filters, external diff drivers, or repository config are run on
+        // working-tree bytes. The disposable copies also keep both views on
+        // the same content if the file changes between rendering and toggling.
+        let dir = tempfile::tempdir()?;
+        let name = Path::new(&file.path)
+            .file_name()
+            .context("Missing file name")?;
+        let path = |label: &str, bytes: &Option<Vec<u8>>| -> Result<PathBuf> {
+            let Some(bytes) = bytes else {
+                return Ok(PathBuf::from("/dev/null"));
+            };
+            fs::create_dir(dir.path().join(label))?;
+            let relative = Path::new(label).join(name);
+            fs::write(dir.path().join(&relative), bytes)?;
+            Ok(relative)
+        };
+        let before = path("before", &content.before)?;
+        let after = path("after", &content.after)?;
+        let output = run_diff(
+            self.command()
+                .current_dir(dir.path())
+                .env("GIT_DIR", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .args([
+                    "diff",
+                    "--no-index",
+                    "--no-prefix",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--no-color",
+                    "--",
+                ])
+                .arg(before)
+                .arg(after),
+            MAX_PATCH,
+        )?;
+        Ok(decode(&output))
     }
 
     pub fn refs(&self) -> Result<Vec<Ref>> {
@@ -314,6 +545,73 @@ impl Repo {
     }
 }
 
+fn read_worktree_file(root: &Path, path: &Path) -> Result<Vec<u8>> {
+    use rustix::fs::{Mode, OFlags, open, openat};
+    let directory = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::DIRECTORY;
+    let mut parent = open(root, directory, Mode::empty())?;
+    let mut components = path.components().peekable();
+    while let Some(component) = components.next() {
+        let Component::Normal(name) = component else {
+            bail!("Invalid working-tree path");
+        };
+        if components.peek().is_some() {
+            parent = openat(&parent, name, directory, Mode::empty())?;
+            continue;
+        }
+        // Never follow links or block on a FIFO if a path was replaced after status.
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+        let file = fs::File::from(
+            openat(&parent, name, flags, Mode::empty())
+                .context("Could not open working-tree file without following links")?,
+        );
+        ensure!(
+            file.metadata()?.is_file(),
+            "Not a regular working-tree file"
+        );
+        let mut bytes = Vec::new();
+        file.take(MAX_BLOB as u64 + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() <= MAX_BLOB,
+            "Working-tree file exceeds the viewer limit ({MAX_BLOB} bytes)"
+        );
+        return Ok(bytes);
+    }
+    bail!("Missing working-tree path")
+}
+
+fn parse_working_files(bytes: &[u8]) -> Result<Vec<WorkingFile>> {
+    ensure!(
+        bytes.is_empty() || bytes.ends_with(b"\0"),
+        "Incomplete Git status"
+    );
+    let mut records = bytes.split_terminator_nul();
+    let mut files = Vec::new();
+    while let Some(record) = records.next() {
+        let [index, worktree, b' ', _, ..] = record else {
+            bail!("Invalid Git status record");
+        };
+        let original = if [index, worktree]
+            .iter()
+            .any(|&&code| matches!(code, b'R' | b'C'))
+        {
+            let original = records
+                .next()
+                .filter(|p| !p.is_empty())
+                .context("Git omitted the original path")?;
+            Some(OsStr::from_bytes(original).to_owned())
+        } else {
+            None
+        };
+        files.push(WorkingFile {
+            index: *index,
+            worktree: *worktree,
+            path: OsStr::from_bytes(&record[3..]).to_owned(),
+            original,
+        });
+    }
+    Ok(files)
+}
+
 fn parse_files(bytes: &[u8]) -> Result<Vec<File>> {
     let mut records = bytes.split_terminator_nul();
     let mut files = Vec::new();
@@ -398,6 +696,116 @@ mod tests {
                 .args(args),
             MAX_METADATA,
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn working_files_distinguish_staged_unstaged_and_untracked_paths() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = Repo(dir.path().to_owned());
+        git(&repo, &["init", "--initial-branch=base", "--template="])?;
+        fs::write(dir.path().join(".gitignore"), "node_modules/\n")?;
+        fs::write(dir.path().join("package-lock.json"), "baseline")?;
+        fs::write(dir.path().join("old\tname"), "preserve through rename")?;
+        git(&repo, &["add", "--", "."])?;
+        git(&repo, &["commit", "-m", "Baseline"])?;
+        assert!(repo.working_files()?.is_empty());
+
+        fs::write(dir.path().join("package-lock.json"), "staged")?;
+        git(&repo, &["add", "--", "package-lock.json"])?;
+        fs::write(dir.path().join("package-lock.json"), "also unstaged")?;
+        git(&repo, &["mv", "--", "old\tname", "new\nname"])?;
+        fs::create_dir(dir.path().join("node_modules"))?;
+        fs::write(dir.path().join("node_modules/ignored.js"), "ignored")?;
+        fs::create_dir(dir.path().join("generated"))?;
+        fs::write(dir.path().join("generated/new.json"), "untracked")?;
+
+        let index = fs::read(dir.path().join(".git/index"))?;
+        let files = repo.working_files()?;
+        assert_eq!(fs::read(dir.path().join(".git/index"))?, index);
+        let states = files
+            .iter()
+            .map(|f| (f.label(), [f.index, f.worktree]))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            states,
+            [
+                ("old\tname → new\nname".to_owned(), *b"R "),
+                ("package-lock.json".to_owned(), *b"MM"),
+                ("generated/new.json".to_owned(), *b"??"),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn working_diffs_compare_head_index_and_disk_separately() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = Repo(dir.path().to_owned());
+        git(&repo, &["init", "--initial-branch=base", "--template="])?;
+        let name = "[a] lock\tfile.txt";
+        let path = dir.path().join(name);
+        fs::write(&path, "committed\n")?;
+        git(&repo, &["add", "--", name])?;
+        git(&repo, &["commit", "-m", "Before"])?;
+        fs::write(&path, "staged\n")?;
+        git(&repo, &["add", "--", name])?;
+        fs::write(&path, "unstaged\n")?;
+        fs::create_dir(dir.path().join("nested"))?;
+        fs::write(dir.path().join("nested/new.txt"), "untracked\n")?;
+        let files = repo.working_files()?;
+        assert_eq!(files.len(), 2);
+        let tracked = &files[0];
+        let staged = repo.working_content(tracked, WorkingSide::Staged)?;
+        assert_eq!(staged.before.unwrap(), b"committed\n");
+        assert_eq!(staged.after.unwrap(), b"staged\n");
+        let staged_patch = repo.working_patch(tracked, WorkingSide::Staged, Err("not loaded"))?;
+        assert!(staged_patch.contains("-committed\n+staged\n"));
+        let unstaged = repo.working_content(tracked, WorkingSide::Unstaged)?;
+        assert_eq!(unstaged.before.as_deref(), Some(b"staged\n".as_slice()));
+        assert_eq!(unstaged.after.as_deref(), Some(b"unstaged\n".as_slice()));
+        let patch = repo.working_patch(tracked, WorkingSide::Unstaged, Ok(&unstaged))?;
+        assert!(patch.contains("-staged\n+unstaged\n"));
+        let untracked = repo.working_content(&files[1], WorkingSide::Unstaged)?;
+        assert!(untracked.before.is_none());
+        assert!(
+            repo.working_patch(&files[1], WorkingSide::Unstaged, Ok(&untracked))?
+                .contains("+untracked\n")
+        );
+
+        fs::remove_file(&path)?;
+        let deleted = &repo.working_files()?[0];
+        let content = repo.working_content(deleted, WorkingSide::Unstaged)?;
+        assert!(content.after.is_none());
+        assert!(
+            repo.working_patch(deleted, WorkingSide::Unstaged, Ok(&content))?
+                .contains("-staged\n")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn worktree_reads_stay_inside_the_repository_and_skip_nonregular_entries() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let outside = tempfile::tempdir()?;
+        fs::write(outside.path().join("file"), "not in the repository")?;
+        std::os::unix::fs::symlink(outside.path(), root.path().join("linked-directory"))?;
+        std::os::unix::fs::symlink(outside.path().join("file"), root.path().join("linked-file"))?;
+        assert!(read_worktree_file(root.path(), Path::new("linked-directory/file")).is_err());
+        assert!(read_worktree_file(root.path(), Path::new("linked-file")).is_err());
+        assert!(read_worktree_file(root.path(), outside.path()).is_err());
+        assert!(read_worktree_file(root.path(), Path::new("..")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn working_status_keeps_raw_paths_and_flags_conflicts() -> Result<()> {
+        let files = parse_working_files(b"UU weird\xff\0?? -literal [x]\0")?;
+        assert_eq!(files[0].path.as_bytes(), b"weird\xff");
+        assert!(files[0].conflicted());
+        assert!(!files[1].conflicted());
+        assert!(parse_working_files(b"R  target\0").is_err());
+        assert!(parse_working_files(b"?? truncated").is_err());
         Ok(())
     }
 

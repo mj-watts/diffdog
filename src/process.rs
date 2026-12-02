@@ -3,6 +3,14 @@ use std::io::{self, Read};
 use std::process::{Command, Stdio};
 
 pub fn run(command: &mut Command, limit: usize) -> Result<Vec<u8>> {
+    run_with_status(command, limit, None)
+}
+
+pub fn run_diff(command: &mut Command, limit: usize) -> Result<Vec<u8>> {
+    run_with_status(command, limit, Some(1))
+}
+
+fn run_with_status(command: &mut Command, limit: usize, accepted: Option<i32>) -> Result<Vec<u8>> {
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = command
         .stdin(Stdio::null())
@@ -35,7 +43,7 @@ pub fn run(command: &mut Command, limit: usize) -> Result<Vec<u8>> {
         bail!("Output exceeded the viewer limit ({limit} bytes)");
     }
     let status = status?;
-    if !status.success() {
+    if !status.success() && !status.code().is_some_and(|code| Some(code) == accepted) {
         let message = String::from_utf8_lossy(&stderr);
         bail!("{program} failed ({status}): {}", message.trim());
     }

@@ -1,0 +1,239 @@
+use super::{App, file_tree::FileRow, history::reference_popup_id, jobs::REFRESHING};
+use crate::navigation::{self, Direction, Routes, Target};
+use eframe::egui;
+
+impl App {
+    pub(super) fn navigate(&mut self, ctx: &egui::Context) {
+        let arrows = std::mem::take(&mut self.arrows);
+        if self.repo.is_none() || self.pending == Some(REFRESHING) || egui::Popup::is_any_open(ctx)
+        {
+            return;
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Tab)) {
+            self.keyboard = None;
+            return;
+        }
+        if self.keyboard.is_none() {
+            return;
+        }
+        for direction in arrows {
+            self.move_focus(ctx, direction);
+        }
+        let Some(target) = self.keyboard else {
+            return;
+        };
+        if !ctx.input_mut(navigation::activate) {
+            return;
+        }
+        self.activate(ctx, target);
+    }
+
+    fn move_focus(&mut self, ctx: &egui::Context, direction: Direction) {
+        let Some(target) = self.keyboard else {
+            return;
+        };
+        {
+            let files: Vec<_> = if self.files.is_empty() {
+                Vec::new()
+            } else {
+                self.file_rows
+                    .iter()
+                    .filter_map(|row| match row {
+                        FileRow::File { index, .. } => Some(*index),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            let routes = Routes {
+                commits: self.commits.len(),
+                working_tree: self.has_working_tree,
+                current_commit: self.selected.filter(|_| !self.show_working_tree),
+                working_selected: self.show_working_tree,
+                files: &files,
+                current_file: self.file,
+            };
+            let next = routes.step(target, direction);
+            if next != target {
+                // A row focused by an earlier mouse click would otherwise keep egui's
+                // pressed-looking frame, appearing as a second indicator behind the ring.
+                ctx.memory_mut(|m| {
+                    if let Some(id) = m.focused() {
+                        m.surrender_focus(id);
+                    }
+                });
+                self.keyboard = Some(next);
+                self.reveal_focus = true;
+            } else if target == Target::Diff {
+                match direction {
+                    Direction::Up => self.jump_change(-1),
+                    Direction::Down => self.jump_change(1),
+                    _ => {}
+                }
+            }
+            self.history_preview.hide();
+        }
+    }
+
+    fn activate(&mut self, ctx: &egui::Context, target: Target) {
+        match target {
+            // Open the dropdown directly rather than relying on egui widget focus,
+            // which keyboard navigation clears as the ring moves.
+            Target::Reference => {
+                if let Some(id) = self.reference_button {
+                    egui::Popup::open_id(ctx, reference_popup_id(id));
+                    self.reference_cursor = Some(self.reference);
+                }
+            }
+            Target::Open => self.pick_repository(ctx),
+            Target::WorkingTree if self.has_working_tree => self.select_working_tree(ctx),
+            Target::Commit(i) if i < self.commits.len() => self.select_history_commit(ctx, i),
+            Target::File(i) if i < self.files.len() && self.file != Some(i) => {
+                self.choose_file(ctx, i)
+            }
+            Target::Files => {
+                if let Some(i) = self.file {
+                    self.keyboard = Some(Target::File(i));
+                    self.reveal_focus = true;
+                }
+            }
+            Target::Diff => {
+                if let Some(i) = self.active_change {
+                    self.jump = Some(i);
+                } else {
+                    self.jump_change(1);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Take unmodified arrow keys before egui sees them. egui otherwise moves its own
+    /// widget focus at the end of the frame, which trails behind Diffdog's ring.
+    pub(super) fn intercept_arrows(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if self.repo.is_none() || self.keyboard.is_none() || egui::Popup::is_any_open(ctx) {
+            return;
+        }
+        let arrows = &mut self.arrows;
+        raw_input.events.retain(|event| match event {
+            egui::Event::Key {
+                key,
+                pressed,
+                modifiers,
+                ..
+            } if modifiers.is_none() => match Direction::from_key(*key) {
+                Some(direction) => {
+                    if *pressed {
+                        arrows.push(direction);
+                    }
+                    false
+                }
+                None => true,
+            },
+            _ => true,
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::git::{Commit, Ref, Repo};
+    use std::path::PathBuf;
+
+    #[test]
+    fn arrows_drive_only_diffdog_focus_one_row_per_press() {
+        let commit = |id: &str| Commit {
+            id: id.repeat(40),
+            parents: Vec::new(),
+            author: String::new(),
+            author_email: String::new(),
+            date: String::new(),
+            committer: String::new(),
+            committer_email: String::new(),
+            committed_date: String::new(),
+            subject: String::new(),
+            body: String::new(),
+        };
+        let ctx = egui::Context::default();
+        let mut app = App::with_engine(Err("unused".into()));
+        app.repo = Some(Repo(PathBuf::from(".")));
+        app.commits = vec![commit("a"), commit("b"), commit("c")];
+        app.keyboard = Some(Target::Commit(0));
+        let key = |key, pressed| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut raw = egui::RawInput {
+            events: vec![
+                key(egui::Key::ArrowDown, true),
+                key(egui::Key::ArrowDown, false),
+                key(egui::Key::A, true),
+            ],
+            ..Default::default()
+        };
+        app.intercept_arrows(&ctx, &mut raw);
+        assert_eq!(
+            raw.events,
+            vec![key(egui::Key::A, true)],
+            "egui must not see arrow keys"
+        );
+        assert_eq!(app.arrows, [Direction::Down]);
+        app.navigate(&ctx);
+        assert_eq!(app.keyboard, Some(Target::Commit(1)));
+        assert!(app.arrows.is_empty());
+
+        // Outside keyboard mode, egui keeps its normal arrow-key behaviour.
+        app.keyboard = None;
+        let mut raw = egui::RawInput {
+            events: vec![key(egui::Key::ArrowDown, true)],
+            ..Default::default()
+        };
+        app.intercept_arrows(&ctx, &mut raw);
+        assert_eq!(raw.events.len(), 1);
+    }
+
+    #[test]
+    fn space_and_return_open_the_branch_dropdown() {
+        for activation in [egui::Key::Space, egui::Key::Enter] {
+            let ctx = egui::Context::default();
+            let mut app = App::with_engine(Err("unused".into()));
+            app.repo = Some(Repo(PathBuf::from(".")));
+            app.refs = ["Current checkout (main)", "Branch: main"]
+                .map(|name| Ref {
+                    name: name.into(),
+                    target: "a".repeat(40),
+                })
+                .into();
+            app.keyboard = Some(Target::Reference);
+            let mut frame = |events| {
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        app.navigate(ui.ctx());
+                        egui::Panel::left("history").show(ui, |ui| app.history_panel(ui));
+                    },
+                );
+                output.textures_delta.clear();
+            };
+            frame(Vec::new());
+            frame(vec![egui::Event::Key {
+                key: activation,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+            let id = reference_popup_id(app.reference_button.expect("dropdown rendered"));
+            assert!(
+                egui::Popup::is_id_open(&ctx, id),
+                "{activation:?} did not open the dropdown"
+            );
+        }
+    }
+}
