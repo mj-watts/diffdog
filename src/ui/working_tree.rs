@@ -1,5 +1,5 @@
 use super::{
-    App,
+    RepoView,
     file_tree::{FileRow, file_status, group_files},
     jobs::{LOADING_HISTORY, Loaded},
 };
@@ -28,7 +28,7 @@ impl WorkingSelection {
     }
 }
 
-impl App {
+impl RepoView {
     pub(super) fn working_file(&self, index: usize) -> Option<&WorkingFile> {
         self.working_files.as_ref()?.as_ref().ok()?.get(index)
     }

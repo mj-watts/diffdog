@@ -1,5 +1,5 @@
 use super::{
-    App,
+    RepoView,
     history_preview::HistoryPreview,
     jobs::{LOADING_HISTORY, Loaded, REFRESHING},
     working_tree::{WorkingBytes, WorkingSelection},
@@ -17,6 +17,7 @@ use std::{
 };
 
 const CHECK_INTERVAL: Duration = Duration::from_secs(2);
+const BACKGROUND_CHECK_INTERVAL: Duration = Duration::from_secs(6);
 
 pub(super) struct Snapshot {
     refs: Result<Vec<Ref>>,
@@ -24,7 +25,7 @@ pub(super) struct Snapshot {
     working_preview: Option<(WorkingSelection, WorkingBytes)>,
 }
 
-impl App {
+impl RepoView {
     pub(super) fn open(&mut self, ctx: &egui::Context, directory: PathBuf) {
         self.repo = None;
         self.refs.clear();
@@ -89,9 +90,14 @@ impl App {
         });
     }
 
-    pub(super) fn check_repository(&mut self, ctx: &egui::Context) {
+    pub(super) fn check_repository(&mut self, ctx: &egui::Context, active: bool) {
         let Some(repo) = self.repo.clone() else {
             return;
+        };
+        let interval = if active {
+            CHECK_INTERVAL
+        } else {
+            BACKGROUND_CHECK_INTERVAL
         };
         let focused = ctx.input(|i| i.focused);
         if !focused {
@@ -99,7 +105,7 @@ impl App {
         }
         // Apply updates only between user-driven jobs, with no open ref menu
         // whose cursor or choices could move underneath the user.
-        if self.pending.is_some() || egui::Popup::is_any_open(ctx) {
+        if self.pending.is_some() || (active && egui::Popup::is_any_open(ctx)) {
             return;
         }
         if let Some(receiver) = &self.snapshot {
@@ -109,7 +115,7 @@ impl App {
                     // Leave a gap after an expensive scan instead of immediately
                     // starting another one on a very large working tree.
                     if let Some(next) = &mut self.next_check {
-                        *next = Instant::now() + CHECK_INTERVAL;
+                        *next = Instant::now() + interval;
                     }
                     if let Ok(refs) = snapshot.refs
                         && refs != self.refs
@@ -150,11 +156,15 @@ impl App {
             ctx.request_repaint_after(wait);
             return;
         }
-        self.next_check = Some(now + CHECK_INTERVAL);
+        self.next_check = Some(now + interval);
         let (sender, receiver) = mpsc::channel();
         self.snapshot = Some(receiver);
         let has_working_tree = self.has_working_tree;
-        let watched = self.working_selection();
+        let watched = if active {
+            self.working_selection()
+        } else {
+            None
+        };
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let refs = repo.refs();

@@ -1,5 +1,5 @@
 use super::{
-    App,
+    RepoView,
     code_layout::{CodeLayout, diff_color},
     jobs::REFRESHING,
     shell::focus_ring,
@@ -13,7 +13,7 @@ use crate::{
 use anyhow::Result;
 use eframe::egui::{self, Atom, RichText, ScrollArea, Ui, vec2};
 
-impl App {
+impl RepoView {
     pub(super) fn jump_change(&mut self, direction: i32) {
         if self.show_raw {
             return;

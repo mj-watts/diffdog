@@ -1,7 +1,10 @@
-use super::App;
+use super::RepoView;
 use crate::navigation::{Pane, Target};
 use eframe::egui::{self, Color32, RichText, Ui, vec2};
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 pub(super) fn style_buttons(ctx: &egui::Context) {
     ctx.all_styles_mut(|style| {
@@ -36,16 +39,13 @@ pub(super) fn set_ui_font(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-impl App {
-    pub(super) fn pick_repository(&mut self, ctx: &egui::Context) {
-        if let Some(folder) = rfd::FileDialog::new()
-            .set_title("Open a Git repository")
-            .pick_folder()
-        {
-            self.open(ctx, folder);
-        }
-    }
+pub(super) fn pick_repository() -> Option<PathBuf> {
+    rfd::FileDialog::new()
+        .set_title("Open a Git repository")
+        .pick_folder()
+}
 
+impl RepoView {
     pub(super) fn top(&mut self, ui: &mut Ui) {
         let (open, reload) = repository_toolbar(
             ui,
@@ -54,7 +54,7 @@ impl App {
             self.keyboard == Some(Target::Open),
         );
         if open {
-            self.pick_repository(ui.ctx());
+            self.open_requested = true;
         }
         if reload {
             self.refresh(ui.ctx());
@@ -150,29 +150,63 @@ fn repository_toolbar(ui: &mut Ui, path: &Path, can_refresh: bool, focused: bool
     .inner
 }
 
-fn refresh_icon(ui: &mut Ui) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(vec2(24.0, 24.0), egui::Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), "Refresh repository")
-    });
-    let color = if response.hovered() {
-        ui.visuals().text_color()
-    } else {
-        ui.visuals().weak_text_color()
-    };
-    let stroke = egui::Stroke::new(1.4, color);
-    let center = rect.center();
-    let point = |degrees: f32| center + egui::Vec2::angled(degrees.to_radians()) * 6.0;
-    let arc = (0..=20).map(|i| point(38.0 + i as f32 * 14.0)).collect();
-    let end = point(318.0);
-    ui.painter().line(arc, stroke);
-    ui.painter().line(
-        vec![end + vec2(0.3, -3.8), end, end + vec2(-3.8, 0.2)],
-        stroke,
+pub(super) const TOOLBAR_ICON_SIZE: f32 = 24.0;
+
+pub(super) fn toolbar_icon(
+    ui: &mut Ui,
+    label: &str,
+    tooltip: &str,
+    draw: impl FnOnce(&egui::Painter, egui::Pos2, egui::Stroke),
+) -> egui::Response {
+    let (rect, response) =
+        ui.allocate_exact_size(egui::Vec2::splat(TOOLBAR_ICON_SIZE), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), label));
+    let visuals = ui.visuals();
+    let hover = ui.ctx().animate_bool_with_time_and_easing(
+        response.id.with("hover"),
+        response.hovered(),
+        0.15,
+        egui::emath::easing::cubic_in_out,
     );
+    let center = rect.center();
+    let radius = TOOLBAR_ICON_SIZE / 2.0;
+    if hover > 0.0 {
+        let alpha = (hover * 0.15 * 255.0).round() as u8;
+        ui.painter()
+            .circle_filled(center, radius, Color32::from_white_alpha(alpha));
+    }
+    let color = visuals
+        .weak_text_color()
+        .lerp_to_gamma(visuals.text_color(), hover);
+    draw(ui.painter(), center, egui::Stroke::new(1.4, color));
+    if response.has_focus() {
+        ui.painter().circle_stroke(
+            center,
+            radius - 0.6,
+            egui::Stroke::new(1.2, visuals.selection.bg_fill),
+        );
+    }
     response
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text("Refresh local branches, tags, and commits (does not fetch)")
+        .on_hover_text(tooltip)
+}
+
+fn refresh_icon(ui: &mut Ui) -> egui::Response {
+    toolbar_icon(
+        ui,
+        "Refresh repository",
+        "Refresh local branches, tags, and commits (does not fetch)",
+        |painter, center, stroke| {
+            let point = |degrees: f32| center + egui::Vec2::angled(degrees.to_radians()) * 6.0;
+            let arc = (0..=20).map(|i| point(38.0 + i as f32 * 14.0)).collect();
+            let end = point(318.0);
+            painter.line(arc, stroke);
+            painter.line(
+                vec![end + vec2(0.3, -3.8), end, end + vec2(-3.8, 0.2)],
+                stroke,
+            );
+        },
+    )
 }
 
 #[cfg(test)]

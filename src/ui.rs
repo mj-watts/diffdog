@@ -10,7 +10,11 @@ mod keyboard;
 mod repository;
 mod selection;
 mod shell;
+mod tab_strip;
+mod tabs;
 mod working_tree;
+
+pub use tabs::App;
 
 #[cfg(test)]
 mod test_support;
@@ -28,11 +32,13 @@ use full_file::FullWindow;
 use history_preview::HistoryPreview;
 use jobs::Loaded;
 use repository::Snapshot;
-use shell::{set_ui_font, style_buttons, welcome_screen};
-use std::{path::PathBuf, sync::mpsc, time::Instant};
+use shell::welcome_screen;
+use std::{sync::mpsc, time::Instant};
 use working_tree::WorkingBytes;
 
-pub struct App {
+struct RepoView {
+    id: u64,
+    open_requested: bool,
     repo: Option<Repo>,
     refs: Vec<Ref>,
     reference: usize,
@@ -73,21 +79,12 @@ pub struct App {
     error: Option<String>,
 }
 
-impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, directory: Option<PathBuf>) -> Self {
-        cc.egui_ctx.set_zoom_factor(1.0);
-        set_ui_font(&cc.egui_ctx);
-        style_buttons(&cc.egui_ctx);
-        let mut app = Self::with_engine(Engine::discover().map_err(|error| format!("{error:#}")));
-        if let Some(directory) = directory {
-            app.open(&cc.egui_ctx, directory);
-        }
-        app
-    }
-
+impl RepoView {
     fn with_engine(engine: Result<Engine, String>) -> Self {
         let (sender, receiver) = mpsc::channel();
         Self {
+            id: 0,
+            open_requested: false,
             repo: None,
             refs: Vec::new(),
             reference: 0,
@@ -128,22 +125,8 @@ impl App {
             error: None,
         }
     }
-}
 
-impl eframe::App for App {
-    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        self.intercept_arrows(ctx, raw_input);
-    }
-
-    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
-        self.receive(ui.ctx());
-        self.check_repository(ui.ctx());
-        self.navigate(ui.ctx());
-        if let Some(window) = &mut self.full_window
-            && window.show(ui.ctx())
-        {
-            self.full_window = None;
-        }
+    fn show(&mut self, ui: &mut Ui) {
         if self.repo.is_some() {
             let frame = self.pane_frame(ui, Pane::Toolbar, egui::Frame::side_top_panel);
             egui::Panel::top("toolbar")
@@ -161,7 +144,7 @@ impl eframe::App for App {
         if self.repo.is_none() {
             egui::CentralPanel::default().show(ui, |ui| {
                 if welcome_screen(ui, self.pending.is_none(), self.error.as_deref()) {
-                    self.pick_repository(ui.ctx());
+                    self.open_requested = true;
                 }
             });
             return;

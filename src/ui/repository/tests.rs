@@ -21,8 +21,8 @@ fn refresh_reads_new_local_commits_and_branches_without_losing_selection() -> Re
     git(&["init", "--initial-branch=demo", "--template="])?;
     git(&["commit", "--allow-empty", "-m", "Before refresh"])?;
     let ctx = egui::Context::default();
-    let mut app = App::with_engine(Err("Not needed by this fixture".into()));
-    let wait = |app: &mut App| {
+    let mut app = RepoView::with_engine(Err("Not needed by this fixture".into()));
+    let wait = |app: &mut RepoView| {
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
         while app.pending.is_some() && std::time::Instant::now() < deadline {
             app.receive(&ctx);
@@ -85,9 +85,9 @@ fn background_checks_notice_files_and_commits_without_resetting_the_view() -> Re
         .clear();
     };
     focus(true);
-    let mut app = App::with_engine(Err("Not needed by this fixture".into()));
+    let mut app = RepoView::with_engine(Err("Not needed by this fixture".into()));
     app.open(&ctx, dir.path().to_owned());
-    let wait = |app: &mut App| {
+    let wait = |app: &mut RepoView| {
         let deadline = Instant::now() + Duration::from_secs(5);
         while app.pending.is_some() || app.snapshot.is_some() {
             assert!(
@@ -95,14 +95,14 @@ fn background_checks_notice_files_and_commits_without_resetting_the_view() -> Re
                 "Repository worker did not finish"
             );
             app.receive(&ctx);
-            app.check_repository(&ctx);
+            app.check_repository(&ctx, true);
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(app.error.is_none(), "{:?}", app.error);
     };
-    let check = |app: &mut App| {
+    let check = |app: &mut RepoView| {
         app.next_check = Some(Instant::now());
-        app.check_repository(&ctx);
+        app.check_repository(&ctx, true);
         assert!(app.snapshot.is_some());
         wait(app);
     };
@@ -133,7 +133,7 @@ fn background_checks_notice_files_and_commits_without_resetting_the_view() -> Re
     assert_eq!(app.files.len(), 1);
     assert_eq!(app.files[app.file.unwrap()].new_path, "package-lock.json");
     assert_eq!(app.working_selection().unwrap().file.index, b'?');
-    fn bytes(app: &App) -> &WorkingContent {
+    fn bytes(app: &RepoView) -> &WorkingContent {
         app.working_bytes.as_ref().unwrap().as_deref().unwrap()
     }
     assert_eq!(
@@ -179,10 +179,10 @@ fn background_checks_notice_files_and_commits_without_resetting_the_view() -> Re
     assert_eq!(app.commits[app.selected.unwrap()].id, original);
     assert!(app.show_working_tree);
     focus(false);
-    app.check_repository(&ctx);
+    app.check_repository(&ctx, true);
     assert!(app.snapshot.is_none() && app.next_check.is_none());
     focus(true);
-    app.check_repository(&ctx);
+    app.check_repository(&ctx, true);
     assert!(app.snapshot.is_some());
     wait(&mut app);
     app.select_history_commit(&ctx, app.selected.unwrap());

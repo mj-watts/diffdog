@@ -1,5 +1,5 @@
 use super::{
-    App,
+    RepoView,
     code_layout::CodeLayout,
     working_tree::{WorkingSelection, working_side_label},
 };
@@ -11,13 +11,13 @@ use anyhow::Result;
 use eframe::egui::{self, RichText, ScrollArea};
 use std::sync::mpsc;
 
-impl App {
+impl RepoView {
     pub(super) fn open_full_file(&mut self, ctx: &egui::Context, index: usize) {
         let file = self.files[index].clone();
         let title = file.label();
         let engine = self.engine.clone();
         let (sender, receiver) = mpsc::channel();
-        let id = egui::ViewportId::from_hash_of("full-file-window");
+        let id = egui::ViewportId::from_hash_of(("full-file-window", self.id));
         let repaint = ctx.clone();
         let caption;
         if self.show_working_tree {
@@ -71,6 +71,7 @@ impl App {
             });
         }
         self.full_window = Some(FullWindow {
+            id,
             title,
             caption,
             receiver: Some(receiver),
@@ -83,6 +84,7 @@ impl App {
 }
 
 pub(super) struct FullWindow {
+    id: egui::ViewportId,
     title: String,
     caption: String,
     receiver: Option<mpsc::Receiver<Result<FullFile>>>,
@@ -109,7 +111,7 @@ impl FullWindow {
             }
         }
         ctx.show_viewport_immediate(
-            egui::ViewportId::from_hash_of("full-file-window"),
+            self.id,
             egui::ViewportBuilder::default()
                 .with_title(format!("{} — Full File", self.title))
                 .with_inner_size([1140.0, 780.0])

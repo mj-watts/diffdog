@@ -1,5 +1,5 @@
 use super::{
-    App,
+    RepoView,
     file_tree::{FILE_ROW_HEIGHT, FileRow, directory_row, file_status, tree_indent},
     jobs::REFRESHING,
     shell::focus_ring,
@@ -9,7 +9,7 @@ use crate::{git::short, navigation::Target};
 use eframe::egui::{self, Atom, AtomExt, RichText, ScrollArea, Ui, vec2};
 use std::path::Path;
 
-impl App {
+impl RepoView {
     fn commit_header(&mut self, ui: &mut Ui) -> Option<egui::Response> {
         let index = self.selected?;
         let commit = &self.commits[index];
