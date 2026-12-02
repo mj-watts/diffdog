@@ -6,6 +6,7 @@ pub enum Target {
     #[default]
     Open,
     Reference,
+    WorkingTree,
     Commit(usize),
     Files,
     File(usize),
@@ -25,7 +26,7 @@ impl Target {
     pub fn pane(self) -> Pane {
         match self {
             Self::Open => Pane::Toolbar,
-            Self::Reference | Self::Commit(_) => Pane::History,
+            Self::Reference | Self::WorkingTree | Self::Commit(_) => Pane::History,
             Self::Files | Self::File(_) => Pane::Files,
             Self::Diff => Pane::Diff,
         }
@@ -71,6 +72,8 @@ pub fn activate(input: &mut egui::InputState) -> bool {
 
 pub struct Routes<'a> {
     pub commits: usize,
+    pub working_tree: bool,
+    pub working_selected: bool,
     pub current_commit: Option<usize>,
     pub files: &'a [usize],
     pub current_file: Option<usize>,
@@ -85,15 +88,25 @@ impl Routes<'_> {
         } else {
             Reference
         };
-        let selected_commit = self.current_commit.map(Commit).unwrap_or(first_commit);
+        let selected_commit = if self.working_selected {
+            WorkingTree
+        } else {
+            self.current_commit.map(Commit).unwrap_or(first_commit)
+        };
         let first_file = self.files.first().copied().map(File).unwrap_or(Files);
         match (focus, direction) {
-            (Open, Down) | (Commit(0), Up) | (Files, Up) => Reference,
+            (Commit(0), Up) if self.working_tree => WorkingTree,
+            (Open, Down) | (WorkingTree, Up) | (Commit(0), Up) | (Files, Up) => Reference,
             (Reference, Up) => Open,
-            (Reference, Down) => first_commit,
+            (Reference, Down) if self.working_tree => WorkingTree,
+            (Reference | WorkingTree, Down) if self.commits != 0 => first_commit,
             (Commit(i), Up) => Commit(i - 1),
             (Commit(i), Down) if i + 1 < self.commits => Commit(i + 1),
-            (Commit(_), Right) | (Reference, Right) if self.current_commit.is_some() => Files,
+            (Commit(_) | WorkingTree | Reference, Right)
+                if self.current_commit.is_some() || self.working_selected =>
+            {
+                Files
+            }
             (Files | File(_), Left) => selected_commit,
             (Files, Down) => first_file,
             (File(index), Up | Down) => {
@@ -101,7 +114,11 @@ impl Routes<'_> {
                     return first_file;
                 };
                 if direction == Up && row == 0 {
-                    Reference
+                    if self.working_selected {
+                        WorkingTree
+                    } else {
+                        Reference
+                    }
                 } else if direction == Up {
                     File(self.files[row - 1])
                 } else {
@@ -123,6 +140,8 @@ mod tests {
     fn follows_panel_order_and_skips_directories() {
         let routes = Routes {
             commits: 3,
+            working_tree: false,
+            working_selected: false,
             current_commit: Some(1),
             files: &[2, 0, 3],
             current_file: Some(0),
@@ -148,9 +167,31 @@ mod tests {
     }
 
     #[test]
+    fn working_tree_sits_between_reference_and_commits() {
+        let mut routes = Routes {
+            commits: 1,
+            working_tree: true,
+            working_selected: true,
+            current_commit: None,
+            files: &[],
+            current_file: None,
+        };
+        assert_eq!(routes.step(Reference, Down), WorkingTree);
+        assert_eq!(routes.step(WorkingTree, Down), Commit(0));
+        assert_eq!(routes.step(Commit(0), Up), WorkingTree);
+        assert_eq!(routes.step(WorkingTree, Up), Reference);
+        assert_eq!(routes.step(WorkingTree, Right), Files);
+        assert_eq!(routes.step(Files, Left), WorkingTree);
+        routes.commits = 0;
+        assert_eq!(routes.step(WorkingTree, Down), WorkingTree);
+    }
+
+    #[test]
     fn empty_panes_do_not_create_invalid_focus_targets() {
         let routes = Routes {
             commits: 0,
+            working_tree: false,
+            working_selected: false,
             current_commit: None,
             files: &[],
             current_file: None,
