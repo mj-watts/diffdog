@@ -26,7 +26,11 @@ pub struct Commit {
     pub id: String,
     pub parents: Vec<String>,
     pub author: String,
+    pub author_email: String,
     pub date: String,
+    pub committer: String,
+    pub committer_email: String,
+    pub committed_date: String,
     pub subject: String,
     pub body: String,
 }
@@ -188,7 +192,7 @@ impl Repo {
                 "--no-show-signature",
                 "--no-decorate",
                 "--encoding=UTF-8",
-                "--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%b",
+                "--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%s%x00%b",
                 &format!("--skip={skip}"),
                 &format!("--max-count={PAGE_SIZE}"),
                 target,
@@ -214,7 +218,11 @@ impl Repo {
                 id,
                 parents,
                 author: get()?,
+                author_email: get()?,
                 date: get()?,
+                committer: get()?,
+                committer_email: get()?,
+                committed_date: get()?,
                 subject: get()?,
                 body: get()?,
             });
@@ -440,6 +448,10 @@ mod tests {
         assert_eq!(history.len(), 3);
         assert_eq!(repo.history(&refs[0].target, 2)?[0].id, root);
         assert_eq!(history[1].body.trim(), "Fixture body");
+        assert_eq!(history[1].author_email, "fixture@example.invalid");
+        assert_eq!(history[1].committer, "Fixture");
+        assert_eq!(history[1].committer_email, "fixture@example.invalid");
+        assert!(!history[1].committed_date.is_empty());
         let compare = |commit: &Commit| Comparison {
             commit: commit.id.clone(),
             parent: commit.parents.first().cloned(),
@@ -478,6 +490,35 @@ mod tests {
                 .unwrap();
             assert_eq!((before.number, before.changes.len()), (2, 1));
             assert_eq!((after.number, after.changes.len()), (4, 1));
+            let full = crate::structural::full_file(
+                Engine::discover().map_err(|e| e.to_string()),
+                &repo,
+                file,
+            )?;
+            assert_eq!(full.label, "Structural diff · Rust");
+            let old: Vec<_> = full
+                .rows
+                .iter()
+                .filter_map(|row| row.old.as_ref())
+                .collect();
+            let new: Vec<_> = full
+                .rows
+                .iter()
+                .filter_map(|row| row.new.as_ref())
+                .collect();
+            assert_eq!(
+                old.iter()
+                    .map(|line| line.text.as_str())
+                    .collect::<Vec<_>>(),
+                ["fn demo() {", "    call(1, 10);", "}"]
+            );
+            assert_eq!(
+                new.iter().map(|line| line.number).collect::<Vec<_>>(),
+                [1, 2, 3, 4, 5, 6]
+            );
+            assert_eq!(new[3].changes, [(8, 10)]);
+            assert_eq!(full.syntax[0].len(), old.len());
+            assert_eq!(full.syntax[1].len(), new.len());
         }
         let unavailable = Comparison {
             commit: edited,
@@ -494,6 +535,14 @@ mod tests {
         assert_eq!(file.status, "A");
         assert!(file.old.is_none());
         assert!(repo.patch(&root, file)?.contains("new file mode 100644"));
+        let full =
+            crate::structural::full_file(Err("Engine disabled in fixture".into()), &repo, file)?;
+        assert_eq!(full.label, "Added file");
+        assert!(
+            full.rows
+                .iter()
+                .all(|row| row.old.is_none() && row.changed())
+        );
         Ok(())
     }
 

@@ -45,6 +45,7 @@ cargo build --locked --release --target aarch64-apple-darwin --target-dir "$root
 rm -rf "$bundle"
 mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp macos/Info.plist "$bundle/Contents/Info.plist"
+install -m 644 macos/Diffdog.icns "$bundle/Contents/Resources/Diffdog.icns"
 install -m 755 "$root/target/aarch64-apple-darwin/release/diffdog" "$bundle/Contents/MacOS/diffdog"
 install -m 755 "$cache/difft" "$bundle/Contents/Resources/difft"
 install -m 644 "$cache/LICENSE" "$bundle/Contents/Resources/Difftastic-LICENSE.txt"
@@ -55,4 +56,9 @@ codesign --force --sign - --timestamp=none "$bundle"
 codesign --verify --deep --strict "$bundle"
 rm -f "$zip"
 ditto -c -k --keepParent "$bundle" "$zip"
-printf '\nApp: %s\nZIP: %s\n' "$bundle" "$zip"
+(
+  cd "$root/dist"
+  shasum -a 256 "${zip##*/}" > "${zip##*/}.sha256"
+)
+install -m 755 scripts/install.sh "$root/dist/install.sh"
+printf '\nApp: %s\nZIP: %s\nInstaller: %s\nChecksum: %s\n' "$bundle" "$zip" "$root/dist/install.sh" "$zip.sha256"

@@ -161,6 +161,110 @@ pub fn view(
     }
 }
 
+pub struct FullFile {
+    pub label: String,
+    pub rows: Vec<Row>,
+    pub syntax: [Vec<Vec<crate::syntax::Span>>; 2],
+}
+
+pub fn full_file(engine: Result<Engine, String>, repo: &Repo, file: &File) -> Result<FullFile> {
+    let old = repo
+        .blob(file.old.as_ref())
+        .context("Could not load the before revision")?;
+    let new = repo
+        .blob(file.new.as_ref())
+        .context("Could not load the after revision")?;
+    ensure!(
+        !old.contains(&0) && !new.contains(&0),
+        "Binary files cannot be shown in the source viewer"
+    );
+    let old_text = std::str::from_utf8(&old).context("Before revision is not UTF-8 text")?;
+    let new_text = std::str::from_utf8(&new).context("After revision is not UTF-8 text")?;
+    let path = if file.new.is_some() {
+        &file.new_path
+    } else {
+        &file.old_path
+    };
+    let (label, rows) = if file.old.is_none() || file.new.is_none() {
+        let before = file.new.is_none();
+        let text = if before { old_text } else { new_text };
+        let label = if before { "Deleted file" } else { "Added file" };
+        (
+            label.into(),
+            one_side(&text.lines().collect::<Vec<_>>(), before),
+        )
+    } else if old == new {
+        (
+            "No file content changes".into(),
+            unaligned_rows(old_text, new_text),
+        )
+    } else {
+        let compared = match engine {
+            Ok(engine) => {
+                let report = engine.compare(path, &old, &new);
+                if report.as_ref().is_ok_and(|r| r.language == "Binary") {
+                    bail!("Binary files cannot be shown in the source viewer");
+                }
+                report.and_then(|report| render_report(report, &old, &new))
+            }
+            Err(error) => Err(anyhow::Error::msg(error)),
+        };
+        match compared {
+            Ok(View::Rows { label, rows }) => (label, rows),
+            Ok(View::Notice(label)) => (
+                format!(
+                    "{} · shown by line number",
+                    label.split(". Use the Git patch").next().unwrap_or(&label)
+                ),
+                unaligned_rows(old_text, new_text),
+            ),
+            Ok(View::Raw { .. }) => unreachable!("render_report does not create raw patches"),
+            Err(_) => (
+                "Diff alignment unavailable · shown by line number without change highlights"
+                    .into(),
+                unaligned_rows(old_text, new_text),
+            ),
+        }
+    };
+    let syntax = [
+        crate::syntax::highlight(
+            &file.old_path,
+            rows.iter().filter_map(|row| row.old.as_ref()),
+        ),
+        crate::syntax::highlight(
+            &file.new_path,
+            rows.iter().filter_map(|row| row.new.as_ref()),
+        ),
+    ];
+    Ok(FullFile {
+        label,
+        rows,
+        syntax,
+    })
+}
+
+fn unaligned_rows(old: &str, new: &str) -> Vec<Row> {
+    let mut old = old.lines();
+    let mut new = new.lines();
+    let mut rows = Vec::new();
+    loop {
+        let line = |text: &str| Line {
+            number: rows.len() + 1,
+            text: text.into(),
+            changes: Vec::new(),
+        };
+        let row = Row {
+            old: old.next().map(line),
+            new: new.next().map(line),
+        };
+        if row.old.is_none() && row.new.is_none() {
+            break;
+        }
+        rows.push(row);
+    }
+    rows
+}
+
 fn build_view(engine: Result<Engine, String>, repo: &Repo, file: &File) -> Result<View> {
     ensure!(
         file.old

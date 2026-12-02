@@ -1,0 +1,162 @@
+use eframe::egui;
+use egui::{Key, Modifiers};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Target {
+    #[default]
+    Open,
+    Reference,
+    Commit(usize),
+    Files,
+    File(usize),
+    Diff,
+}
+
+/// The visible pane that contains a keyboard target.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pane {
+    Toolbar,
+    History,
+    Files,
+    Diff,
+}
+
+impl Target {
+    pub fn pane(self) -> Pane {
+        match self {
+            Self::Open => Pane::Toolbar,
+            Self::Reference | Self::Commit(_) => Pane::History,
+            Self::Files | Self::File(_) => Pane::Files,
+            Self::Diff => Pane::Diff,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Up,
+    Down,
+    Left,
+    Right,
+}
+
+impl Direction {
+    pub fn from_key(key: Key) -> Option<Self> {
+        match key {
+            Key::ArrowUp => Some(Self::Up),
+            Key::ArrowDown => Some(Self::Down),
+            Key::ArrowLeft => Some(Self::Left),
+            Key::ArrowRight => Some(Self::Right),
+            _ => None,
+        }
+    }
+
+    pub fn consume(input: &mut egui::InputState) -> Option<Self> {
+        [
+            (Key::ArrowUp, Self::Up),
+            (Key::ArrowDown, Self::Down),
+            (Key::ArrowLeft, Self::Left),
+            (Key::ArrowRight, Self::Right),
+        ]
+        .into_iter()
+        .find_map(|(key, direction)| input.consume_key(Modifiers::NONE, key).then_some(direction))
+    }
+}
+
+pub fn activate(input: &mut egui::InputState) -> bool {
+    let enter = input.consume_key(Modifiers::NONE, Key::Enter);
+    let space = input.consume_key(Modifiers::NONE, Key::Space);
+    enter || space
+}
+
+pub struct Routes<'a> {
+    pub commits: usize,
+    pub current_commit: Option<usize>,
+    pub files: &'a [usize],
+    pub current_file: Option<usize>,
+}
+
+impl Routes<'_> {
+    pub fn step(&self, focus: Target, direction: Direction) -> Target {
+        use Direction::*;
+        use Target::*;
+        let first_commit = if self.commits != 0 {
+            Commit(0)
+        } else {
+            Reference
+        };
+        let selected_commit = self.current_commit.map(Commit).unwrap_or(first_commit);
+        let first_file = self.files.first().copied().map(File).unwrap_or(Files);
+        match (focus, direction) {
+            (Open, Down) | (Commit(0), Up) | (Files, Up) => Reference,
+            (Reference, Up) => Open,
+            (Reference, Down) => first_commit,
+            (Commit(i), Up) => Commit(i - 1),
+            (Commit(i), Down) if i + 1 < self.commits => Commit(i + 1),
+            (Commit(_), Right) | (Reference, Right) if self.current_commit.is_some() => Files,
+            (Files | File(_), Left) => selected_commit,
+            (Files, Down) => first_file,
+            (File(index), Up | Down) => {
+                let Some(row) = self.files.iter().position(|&i| i == index) else {
+                    return first_file;
+                };
+                if direction == Up && row == 0 {
+                    Reference
+                } else if direction == Up {
+                    File(self.files[row - 1])
+                } else {
+                    self.files.get(row + 1).copied().map(File).unwrap_or(focus)
+                }
+            }
+            (Files | File(_), Right) if self.current_file.is_some() => Diff,
+            (Diff, Left) => self.current_file.map(File).unwrap_or(Files),
+            _ => focus,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Direction::*, Target::*, *};
+
+    #[test]
+    fn follows_panel_order_and_skips_directories() {
+        let routes = Routes {
+            commits: 3,
+            current_commit: Some(1),
+            files: &[2, 0, 3],
+            current_file: Some(0),
+        };
+        for (from, arrow, to) in [
+            (Open, Down, Reference),
+            (Reference, Down, Commit(0)),
+            (Commit(0), Down, Commit(1)),
+            (Commit(0), Up, Reference),
+            (Commit(1), Right, Files),
+            (Files, Down, File(2)),
+            (File(2), Down, File(0)),
+            (File(2), Up, Reference),
+            (Reference, Up, Open),
+            (File(3), Left, Commit(1)),
+            (File(0), Right, Diff),
+            (Diff, Up, Diff),
+            (Diff, Down, Diff),
+            (Diff, Left, File(0)),
+        ] {
+            assert_eq!(routes.step(from, arrow), to);
+        }
+    }
+
+    #[test]
+    fn empty_panes_do_not_create_invalid_focus_targets() {
+        let routes = Routes {
+            commits: 0,
+            current_commit: None,
+            files: &[],
+            current_file: None,
+        };
+        assert_eq!(routes.step(Reference, Down), Reference);
+        assert_eq!(routes.step(Files, Down), Files);
+        assert_eq!(routes.step(Files, Right), Files);
+    }
+}
