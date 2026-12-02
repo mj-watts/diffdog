@@ -11,22 +11,6 @@ Diffdog is a read-only macOS app for understanding committed Git changes. Open a
 
 The initial release supports committed changes only. Local AI explanations are planned for a later release.
 
-## Install on an Apple Silicon Mac
-
-Once the release files are published at `diffdog.michaelwatts.me`:
-
-```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://diffdog.michaelwatts.me/install.sh | sh
-```
-
-Only pipe a script into `sh` if you trust its source. To review it first, download it without the pipe and run `sh install.sh` after inspecting it:
-
-```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://diffdog.michaelwatts.me/install.sh -o install.sh
-```
-
-The installer checks the ZIP against the published SHA-256 checksum, verifies the app’s signature, and installs to `~/Applications/Diffdog.app` without `sudo` or overwriting an existing copy. You can also download `Diffdog-arm64.zip` and install it manually. The current build is not notarized, so macOS may block first launch; the installer does not change Gatekeeper settings.
-
 ## Build the Apple Silicon app
 
 On an Apple Silicon Mac with Git, the Apple Command Line Tools and Rust 1.95 or later:
