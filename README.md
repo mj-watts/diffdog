@@ -20,8 +20,6 @@ On an Apple Silicon Mac with Git, the Apple Command Line Tools and Rust 1.95 or 
 open dist/Diffdog.app
 ```
 
-The script downloads and verifies the pinned Difftastic release and bundles it with Diffdog. The app is ad hoc signed for personal use, not notarized for public distribution. It uses `/usr/bin/git` at runtime.
-
-To enable remote installation, publish `dist/install.sh`, `dist/Diffdog-arm64.zip`, and `dist/Diffdog-arm64.zip.sha256` together at the site root over HTTPS. If using a different hostname, update the base URL in `scripts/install.sh` before packaging.
+The script downloads and verifies the pinned Difftastic release, bundles it with Diffdog, and creates `dist/Diffdog-arm64.zip`. The app is ad hoc signed for personal use, not notarized for public distribution. It uses `/usr/bin/git` at runtime.
 
 For development, set `DIFFDOG_DIFFT` to a local Difftastic 0.72.0 executable. Run `cargo run -- /path/to/repo` to open a checkout directly, or `cargo test --locked` to run the tests. With `DIFFDOG_DIFFT` set, the structural tests also exercise the actual engine.

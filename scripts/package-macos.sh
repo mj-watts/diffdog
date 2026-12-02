@@ -56,9 +56,5 @@ codesign --force --sign - --timestamp=none "$bundle"
 codesign --verify --deep --strict "$bundle"
 rm -f "$zip"
 ditto -c -k --keepParent "$bundle" "$zip"
-(
-  cd "$root/dist"
-  shasum -a 256 "${zip##*/}" > "${zip##*/}.sha256"
-)
-install -m 755 scripts/install.sh "$root/dist/install.sh"
-printf '\nApp: %s\nZIP: %s\nInstaller: %s\nChecksum: %s\n' "$bundle" "$zip" "$root/dist/install.sh" "$zip.sha256"
+rm -f "$root/dist/install.sh" "$zip.sha256"
+printf '\nApp: %s\nZIP: %s\n' "$bundle" "$zip"
