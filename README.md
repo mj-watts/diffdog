@@ -11,22 +11,6 @@ Diffdog is a read-only macOS app for understanding committed Git changes. Open a
 
 The initial release supports committed changes only. Local AI explanations are planned for a later release.
 
-## Install on an Apple Silicon Mac
-
-Once the release files are published at `diffdog.michaelwatts.me`:
-
-```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://diffdog.michaelwatts.me/install.sh | sh
-```
-
-Only pipe a script into `sh` if you trust its source. To review it first, download it without the pipe and run `sh install.sh` after inspecting it:
-
-```sh
-curl -fsSL --proto '=https' --proto-redir '=https' https://diffdog.michaelwatts.me/install.sh -o install.sh
-```
-
-The installer checks the ZIP against the published SHA-256 checksum, verifies the app’s signature, and installs to `~/Applications/Diffdog.app` without `sudo` or overwriting an existing copy. You can also download `Diffdog-arm64.zip` and install it manually. The current build is not notarized, so macOS may block first launch; the installer does not change Gatekeeper settings.
-
 ## Build the Apple Silicon app
 
 On an Apple Silicon Mac with Git, the Apple Command Line Tools and Rust 1.95 or later:
@@ -36,8 +20,6 @@ On an Apple Silicon Mac with Git, the Apple Command Line Tools and Rust 1.95 or 
 open dist/Diffdog.app
 ```
 
-The script downloads and verifies the pinned Difftastic release and bundles it with Diffdog. The app is ad hoc signed for personal use, not notarized for public distribution. It uses `/usr/bin/git` at runtime.
-
-To enable remote installation, publish `dist/install.sh`, `dist/Diffdog-arm64.zip`, and `dist/Diffdog-arm64.zip.sha256` together at the site root over HTTPS. If using a different hostname, update the base URL in `scripts/install.sh` before packaging.
+The script downloads and verifies the pinned Difftastic release, bundles it with Diffdog, and creates `dist/Diffdog-arm64.zip`. The app is ad hoc signed for personal use, not notarized for public distribution. It uses `/usr/bin/git` at runtime.
 
 For development, set `DIFFDOG_DIFFT` to a local Difftastic 0.72.0 executable. Run `cargo run -- /path/to/repo` to open a checkout directly, or `cargo test --locked` to run the tests. With `DIFFDOG_DIFFT` set, the structural tests also exercise the actual engine.
