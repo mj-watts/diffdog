@@ -1,9 +1,14 @@
-use super::{RepoView, jobs::Loaded};
+use super::{
+    RepoView,
+    file_tree::{FileRow, group_files, visible_rows},
+    jobs::Loaded,
+};
 use crate::{
-    git::{Comparison, Repo, WorkingFile, WorkingSide},
+    git::{Comparison, File, Repo, WorkingFile, WorkingSide},
     structural,
 };
 use eframe::egui;
+use std::path::Path;
 
 impl RepoView {
     pub(super) fn choose_commit(&mut self, ctx: &egui::Context, index: usize, parent: usize) {
@@ -19,6 +24,35 @@ impl RepoView {
         });
     }
 
+    pub(super) fn load_commit_files(&mut self, ctx: &egui::Context, files: Vec<File>) {
+        self.file_rows = group_files(&files);
+        self.files = files;
+        let Some((repo, comparison)) = self.comparison() else {
+            return;
+        };
+        if let Some(path) = self.remembered_files.get(&comparison)
+            && let Some(index) = self.files.iter().position(|file| file.new_path == *path)
+        {
+            self.expand_file_parents(index);
+            self.open_commit_file(ctx, repo, comparison, index);
+            self.reveal_selected_file = true;
+            return;
+        }
+        let first = visible_rows(&self.file_rows, &self.collapsed_dirs).find_map(|row| match row {
+            FileRow::File { index, .. } => Some(*index),
+            _ => None,
+        });
+        if let Some(index) = first {
+            self.open_commit_file(ctx, repo, comparison, index);
+        }
+    }
+
+    pub(super) fn expand_file_parents(&mut self, index: usize) {
+        for parent in Path::new(&self.files[index].new_path).ancestors().skip(1) {
+            self.collapsed_dirs.remove(parent);
+        }
+    }
+
     pub(super) fn choose_file(&mut self, ctx: &egui::Context, index: usize) {
         if self.show_working_tree {
             let side = self
@@ -30,6 +64,20 @@ impl RepoView {
         let Some((repo, comparison)) = self.comparison() else {
             return;
         };
+        self.remembered_files
+            .insert(comparison.clone(), self.files[index].new_path.clone());
+        if self.file != Some(index) {
+            self.open_commit_file(ctx, repo, comparison, index);
+        }
+    }
+
+    fn open_commit_file(
+        &mut self,
+        ctx: &egui::Context,
+        repo: Repo,
+        comparison: Comparison,
+        index: usize,
+    ) {
         self.clear_diff();
         self.file = Some(index);
         let file = self.files[index].clone();
@@ -46,6 +94,7 @@ impl RepoView {
 
     pub(super) fn clear_diff(&mut self) {
         self.file = None;
+        self.reveal_selected_file = false;
         self.view = None;
         self.raw = None;
         self.working_bytes = None;

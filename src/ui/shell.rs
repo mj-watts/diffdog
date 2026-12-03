@@ -113,6 +113,14 @@ pub(super) fn welcome_screen(ui: &mut Ui, can_open: bool, error: Option<&str>) -
         .inner
 }
 
+pub(super) fn change_accent(dark_background: bool) -> Color32 {
+    if dark_background {
+        Color32::from_rgb(255, 178, 98)
+    } else {
+        Color32::from_rgb(155, 72, 0)
+    }
+}
+
 /// Blend a pane background slightly toward the theme's primary (selection) color.
 fn focused_fill(base: Color32, primary: Color32, dark: bool) -> Color32 {
     base.lerp_to_gamma(primary, if dark { 0.07 } else { 0.05 })

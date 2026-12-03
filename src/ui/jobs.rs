@@ -1,9 +1,4 @@
-use super::{
-    RepoView,
-    file_tree::{FileRow, group_files},
-    history_preview::HistoryPreview,
-    working_tree::WorkingBytes,
-};
+use super::{RepoView, working_tree::WorkingBytes};
 use crate::{
     git::{Commit, File, PAGE_SIZE, Ref, Repo},
     navigation::Target,
@@ -16,7 +11,7 @@ pub(super) const REFRESHING: &str = "Refreshing repository…";
 pub(super) const LOADING_HISTORY: &str = "Loading history…";
 
 pub(super) enum Loaded {
-    Repository(Repo, bool, Vec<Ref>, Vec<Commit>),
+    Repository(Repo, bool, Vec<Ref>, usize, Vec<Commit>, bool),
     Refresh(Vec<Ref>, usize, Vec<Commit>, bool),
     History(Vec<Commit>, bool),
     Files(Vec<File>),
@@ -52,18 +47,16 @@ impl RepoView {
             }
             self.pending = None;
             match result {
-                Ok(Loaded::Repository(repo, has_working_tree, refs, history)) => {
+                Ok(Loaded::Repository(repo, has_working_tree, refs, reference, history, more)) => {
                     self.repo = Some(repo);
                     self.has_working_tree = has_working_tree;
                     self.refs = refs;
-                    self.more = history.len() == PAGE_SIZE;
+                    self.reference = reference;
+                    self.more = more;
                     self.commits = history;
-                    if !self.commits.is_empty() {
-                        self.choose_commit(ctx, 0, 0);
-                    }
+                    self.restore_selection(ctx);
                 }
                 Ok(Loaded::Refresh(refs, reference, history, more)) => {
-                    self.history_preview = HistoryPreview::default();
                     let selection = self.selected.map(|i| &self.commits[i]);
                     let keep = selection.and_then(|old| {
                         history
@@ -101,16 +94,7 @@ impl RepoView {
                         self.choose_commit(ctx, 0, 0);
                     }
                 }
-                Ok(Loaded::Files(files)) => {
-                    self.file_rows = group_files(&files);
-                    self.files = files;
-                    if let Some(index) = self.file_rows.iter().find_map(|row| match row {
-                        FileRow::File { index, .. } => Some(*index),
-                        FileRow::Directory { .. } => None,
-                    }) {
-                        self.choose_file(ctx, index);
-                    }
-                }
+                Ok(Loaded::Files(files)) => self.load_commit_files(ctx, files),
                 Ok(Loaded::Change(view)) => self.view = Some(view),
                 Ok(Loaded::WorkingChange(bytes, view)) => {
                     if matches!(view, View::Raw { .. }) {

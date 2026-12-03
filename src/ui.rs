@@ -1,14 +1,15 @@
 mod code_layout;
+mod commit_details;
 mod diff;
 mod file_tree;
 mod files;
 mod full_file;
 mod history;
-mod history_preview;
 mod jobs;
 mod keyboard;
 mod repository;
 mod selection;
+mod session;
 mod shell;
 mod tab_strip;
 mod tabs;
@@ -20,7 +21,7 @@ pub use tabs::App;
 mod test_support;
 
 use crate::{
-    git::{Commit, File, Ref, Repo, WorkingFile, WorkingSide},
+    git::{Commit, Comparison, File, FileCounts, Ref, Repo, WorkingFile, WorkingSide},
     navigation::{Direction, Pane, Target},
     structural::{Engine, View},
 };
@@ -29,11 +30,17 @@ use code_layout::CodeLayout;
 use eframe::egui::{self, Ui};
 use file_tree::FileRow;
 use full_file::FullWindow;
-use history_preview::HistoryPreview;
 use jobs::Loaded;
 use repository::Snapshot;
+use session::Selection;
 use shell::welcome_screen;
-use std::{sync::mpsc, time::Instant};
+use std::{
+    collections::{HashMap, HashSet},
+    ffi::OsString,
+    path::PathBuf,
+    sync::mpsc,
+    time::Instant,
+};
 use working_tree::WorkingBytes;
 
 struct RepoView {
@@ -45,6 +52,7 @@ struct RepoView {
     has_working_tree: bool,
     show_working_tree: bool,
     working_files: Option<Result<Vec<WorkingFile>>>,
+    working_counts: Option<FileCounts>,
     working_side: WorkingSide,
     working_bytes: Option<WorkingBytes>,
     snapshot: Option<mpsc::Receiver<Snapshot>>,
@@ -55,6 +63,11 @@ struct RepoView {
     parent: usize,
     files: Vec<File>,
     file_rows: Vec<FileRow>,
+    collapsed_dirs: HashSet<PathBuf>,
+    remembered_files: HashMap<Comparison, OsString>,
+    reveal_selected_file: bool,
+    startup_selection: Option<Selection>,
+    remembered_working_file: Option<(OsString, WorkingSide)>,
     file: Option<usize>,
     view: Option<View>,
     raw: Option<Result<String>>,
@@ -64,13 +77,11 @@ struct RepoView {
     active_change: Option<usize>,
     layout: Option<CodeLayout>,
     full_window: Option<FullWindow>,
-    history_preview: HistoryPreview,
     keyboard: Option<Target>,
     arrows: Vec<Direction>,
     reveal_focus: bool,
     reference_button: Option<egui::Id>,
     reference_cursor: Option<usize>,
-    visible_file_rows: std::ops::Range<usize>,
     engine: Result<Engine, String>,
     sender: mpsc::Sender<(u64, Result<Loaded>)>,
     receiver: mpsc::Receiver<(u64, Result<Loaded>)>,
@@ -91,6 +102,7 @@ impl RepoView {
             has_working_tree: false,
             show_working_tree: false,
             working_files: None,
+            working_counts: None,
             working_side: WorkingSide::Unstaged,
             working_bytes: None,
             snapshot: None,
@@ -101,6 +113,11 @@ impl RepoView {
             parent: 0,
             files: Vec::new(),
             file_rows: Vec::new(),
+            collapsed_dirs: HashSet::new(),
+            remembered_files: HashMap::new(),
+            reveal_selected_file: false,
+            startup_selection: None,
+            remembered_working_file: None,
             file: None,
             view: None,
             raw: None,
@@ -110,13 +127,11 @@ impl RepoView {
             active_change: None,
             layout: None,
             full_window: None,
-            history_preview: HistoryPreview::default(),
             keyboard: Some(Target::Open),
             arrows: Vec::new(),
             reveal_focus: false,
             reference_button: None,
             reference_cursor: None,
-            visible_file_rows: 0..0,
             engine,
             sender,
             receiver,

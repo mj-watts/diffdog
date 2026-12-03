@@ -1,4 +1,9 @@
-use super::{RepoView, file_tree::FileRow, history::reference_popup_id, jobs::REFRESHING};
+use super::{
+    RepoView,
+    file_tree::{FileRow, visible_rows},
+    history::reference_popup_id,
+    jobs::REFRESHING,
+};
 use crate::navigation::{self, Direction, Routes, Target};
 use eframe::egui;
 
@@ -28,22 +33,19 @@ impl RepoView {
         self.activate(ctx, target);
     }
 
+    fn visible_files(&self) -> impl Iterator<Item = usize> + '_ {
+        visible_rows(&self.file_rows, &self.collapsed_dirs).filter_map(|row| match row {
+            FileRow::File { index, .. } if *index < self.files.len() => Some(*index),
+            _ => None,
+        })
+    }
+
     fn move_focus(&mut self, ctx: &egui::Context, direction: Direction) {
         let Some(target) = self.keyboard else {
             return;
         };
         {
-            let files: Vec<_> = if self.files.is_empty() {
-                Vec::new()
-            } else {
-                self.file_rows
-                    .iter()
-                    .filter_map(|row| match row {
-                        FileRow::File { index, .. } => Some(*index),
-                        _ => None,
-                    })
-                    .collect()
-            };
+            let files: Vec<_> = self.visible_files().collect();
             let routes = Routes {
                 commits: self.commits.len(),
                 working_tree: self.has_working_tree,
@@ -52,7 +54,14 @@ impl RepoView {
                 files: &files,
                 current_file: self.file,
             };
-            let next = routes.step(target, direction);
+            let next = if target == Target::Diff
+                && direction == Direction::Left
+                && self.file.is_some_and(|index| !files.contains(&index))
+            {
+                Target::Files
+            } else {
+                routes.step(target, direction)
+            };
             if next != target {
                 // A row focused by an earlier mouse click would otherwise keep egui's
                 // pressed-looking frame, appearing as a second indicator behind the ring.
@@ -70,7 +79,6 @@ impl RepoView {
                     _ => {}
                 }
             }
-            self.history_preview.hide();
         }
     }
 
@@ -87,11 +95,17 @@ impl RepoView {
             Target::Open => self.open_requested = true,
             Target::WorkingTree if self.has_working_tree => self.select_working_tree(ctx),
             Target::Commit(i) if i < self.commits.len() => self.select_history_commit(ctx, i),
-            Target::File(i) if i < self.files.len() && self.file != Some(i) => {
+            Target::File(i)
+                if i < self.files.len() && (!self.show_working_tree || self.file != Some(i)) =>
+            {
                 self.choose_file(ctx, i)
             }
             Target::Files => {
-                if let Some(i) = self.file {
+                let index = self
+                    .file
+                    .filter(|&index| self.visible_files().any(|visible| visible == index))
+                    .or_else(|| self.visible_files().next());
+                if let Some(i) = index {
                     self.keyboard = Some(Target::File(i));
                     self.reveal_focus = true;
                 }
@@ -153,6 +167,7 @@ mod tests {
             committed_date: String::new(),
             subject: String::new(),
             body: String::new(),
+            file_counts: None,
         };
         let ctx = egui::Context::default();
         let mut app = RepoView::with_engine(Err("unused".into()));

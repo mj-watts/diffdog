@@ -1,4 +1,4 @@
-use super::shell::{TOOLBAR_ICON_SIZE, toolbar_icon};
+use super::shell::{TOOLBAR_ICON_SIZE, change_accent, toolbar_icon};
 use eframe::egui::{self, Color32, FontId, Rect, Response, Sense, Ui, pos2, vec2};
 use std::path::Path;
 
@@ -200,11 +200,7 @@ fn tab_button(
             left += paint_text(&painter, &shortcut, left, rect.center().y) + 7.0;
         }
         let badge = (tab.changes != 0).then(|| {
-            let orange = if visuals.dark_mode || selected {
-                Color32::from_rgb(255, 178, 98)
-            } else {
-                Color32::from_rgb(155, 72, 0)
-            };
+            let orange = change_accent(visuals.dark_mode || selected);
             painter.layout_no_wrap(tab.changes.to_string(), FontId::proportional(12.0), orange)
         });
         let badge_space = badge.as_ref().map_or(0.0, |badge| badge.size().x + 6.0);

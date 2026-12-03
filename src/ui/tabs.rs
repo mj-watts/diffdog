@@ -5,6 +5,7 @@ use super::{
 use crate::structural::Engine;
 use eframe::egui::{self, Ui};
 
+mod persistence;
 mod shortcuts;
 use shortcuts::shortcut;
 use std::path::{Path, PathBuf};
@@ -57,6 +58,9 @@ impl App {
         shell::set_ui_font(&cc.egui_ctx);
         shell::style_buttons(&cc.egui_ctx);
         let mut app = Self::with_engine(Engine::discover().map_err(|error| format!("{error:#}")));
+        if let Some(storage) = cc.storage {
+            app.restore_session(&cc.egui_ctx, storage);
+        }
         if let Some(directory) = directory {
             app.open(&cc.egui_ctx, directory);
         }
@@ -98,14 +102,19 @@ impl App {
         tab.view.open(ctx, directory);
     }
 
-    fn new_tab(&mut self, ctx: &egui::Context, focus: bool) {
+    fn empty_tab(&mut self) -> Tab {
         let mut view = RepoView::with_engine(self.engine.clone());
         view.id = self.next_id;
         self.next_id += 1;
-        self.tabs.push(Tab {
+        Tab {
             directory: None,
             view,
-        });
+        }
+    }
+
+    fn new_tab(&mut self, ctx: &egui::Context, focus: bool) {
+        let tab = self.empty_tab();
+        self.tabs.push(tab);
         self.activate(ctx, self.tabs.len() - 1, focus);
     }
 
@@ -116,7 +125,6 @@ impl App {
         if self.active != index {
             if let Some(previous) = self.tabs.get_mut(self.active) {
                 previous.view.arrows.clear();
-                previous.view.history_preview.hide();
                 previous.view.reference_cursor = None;
             }
             self.active = index;
@@ -211,6 +219,10 @@ impl App {
 }
 
 impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.save_session(storage);
+    }
+
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         if raw.viewport_id != egui::ViewportId::ROOT {
             return;

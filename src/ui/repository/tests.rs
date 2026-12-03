@@ -54,6 +54,79 @@ fn refresh_reads_new_local_commits_and_branches_without_losing_selection() -> Re
 }
 
 #[test]
+fn returning_to_a_commit_reopens_its_last_selected_file() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let git = |args: &[&str]| {
+        crate::process::run(
+            std::process::Command::new("/usr/bin/git")
+                .current_dir(dir.path())
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_AUTHOR_NAME", "Fixture")
+                .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+                .env("GIT_COMMITTER_NAME", "Fixture")
+                .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+                .args(args),
+            8192,
+        )
+    };
+    git(&["init", "--initial-branch=demo", "--template="])?;
+    std::fs::create_dir(dir.path().join("src"))?;
+    for (message, text) in [("Earlier", "one\n"), ("Later", "two\n")] {
+        std::fs::write(dir.path().join("README.md"), text)?;
+        std::fs::write(dir.path().join("src/target.txt"), text)?;
+        git(&["add", "."])?;
+        git(&["commit", "-m", message])?;
+    }
+    let ctx = egui::Context::default();
+    let mut app = RepoView::with_engine(Err("Not needed by this fixture".into()));
+    let wait = |app: &mut RepoView| {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while app.pending.is_some() {
+            assert!(Instant::now() < deadline);
+            app.receive(&ctx);
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(app.error.is_none(), "{:?}", app.error);
+        assert!(app.view.is_some());
+    };
+    fn selected(app: &RepoView) -> &std::ffi::OsStr {
+        &app.files[app.file.unwrap()].new_path
+    }
+    app.open(&ctx, dir.path().to_owned());
+    wait(&mut app);
+    assert_eq!(selected(&app), "README.md");
+    let later = app.commits[0].id.clone();
+    let file = app
+        .files
+        .iter()
+        .position(|file| file.new_path == "src/target.txt")
+        .unwrap();
+    app.choose_file(&ctx, file);
+    wait(&mut app);
+    app.select_history_commit(&ctx, 1);
+    wait(&mut app);
+    assert_eq!(selected(&app), "README.md");
+    app.choose_file(&ctx, app.file.unwrap());
+    app.collapsed_dirs.insert("src".into());
+    git(&["commit", "--allow-empty", "-m", "New tip"])?;
+    app.refresh(&ctx);
+    wait(&mut app);
+    let index = app
+        .commits
+        .iter()
+        .position(|commit| commit.id == later)
+        .unwrap();
+    assert_eq!(index, 1);
+    app.select_history_commit(&ctx, index);
+    wait(&mut app);
+    assert_eq!(selected(&app), "src/target.txt");
+    assert!(!app.collapsed_dirs.contains(std::path::Path::new("src")));
+    assert!(app.reveal_selected_file);
+    Ok(())
+}
+
+#[test]
 fn background_checks_notice_files_and_commits_without_resetting_the_view() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let git = |args: &[&str]| {
