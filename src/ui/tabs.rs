@@ -44,6 +44,7 @@ pub struct App {
     active: usize,
     next_id: u64,
     engine: Result<Engine, String>,
+    colour_syntax: bool,
     reveal_selected: bool,
     focus_selected: bool,
     deferred_picker: Option<(u64, u64)>,
@@ -73,6 +74,7 @@ impl App {
             active: 0,
             next_id: 1,
             engine,
+            colour_syntax: false,
             reveal_selected: false,
             focus_selected: false,
             deferred_picker: None,
@@ -265,13 +267,6 @@ impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.poll_tabs(&ctx);
-        for tab in &mut self.tabs {
-            if let Some(window) = &mut tab.view.full_window
-                && window.show(&ctx)
-            {
-                tab.view.full_window = None;
-            }
-        }
         let strip_has_focus = self.strip_has_focus(&ctx);
         let strip = egui::Panel::top("repository-tabs")
             .frame(egui::Frame::side_top_panel(ui.style()))
@@ -302,7 +297,7 @@ impl eframe::App for App {
             }
             ui.scope_builder(
                 egui::UiBuilder::new().id_salt(("repository-view", tab.view.id)),
-                |ui| tab.view.show(ui),
+                |ui| tab.view.show(ui, &mut self.colour_syntax),
             );
             self.open_requested |= std::mem::take(&mut tab.view.open_requested);
         } else {

@@ -54,6 +54,7 @@ impl RepoView {
         self.more = false;
         self.selected = None;
         self.files.clear();
+        self.summary = Default::default();
         self.clear_diff();
         self.work(ctx, "Opening repository…", move || {
             let repo = Repo::open(&directory)?;
@@ -187,7 +188,14 @@ impl RepoView {
         self.snapshot = Some(receiver);
         let has_working_tree = self.has_working_tree;
         let watched = if active {
-            self.working_selection()
+            self.working_selection().map(|selection| {
+                let previous = self
+                    .working_bytes
+                    .as_ref()
+                    .and_then(|bytes| bytes.as_ref().ok())
+                    .cloned();
+                (selection, previous)
+            })
         } else {
             None
         };
@@ -195,10 +203,10 @@ impl RepoView {
         std::thread::spawn(move || {
             let refs = repo.refs();
             let working_files = has_working_tree.then(|| repo.working_files());
-            let working_preview = watched.and_then(|selection| {
+            let working_preview = watched.and_then(|(selection, previous)| {
                 let files = working_files.as_ref()?.as_ref().ok()?;
                 files.contains(&selection.file).then(|| {
-                    let bytes = selection.read(&repo);
+                    let bytes = selection.read(&repo, previous.as_deref());
                     (selection, bytes)
                 })
             });

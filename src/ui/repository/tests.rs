@@ -215,8 +215,32 @@ fn background_checks_notice_files_and_commits_without_resetting_the_view() -> Re
     );
     assert!(app.view.is_some());
 
-    std::fs::write(&lockfile, "another edit with the same status\n")?;
+    let unchanged = app.serial;
     check(&mut app);
+    assert_eq!(
+        app.serial, unchanged,
+        "An unchanged poll must not rerender the diff"
+    );
+
+    std::fs::write(&lockfile, "another edit with the same status\n")?;
+    app.next_check = Some(Instant::now());
+    app.check_repository(&ctx, true);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while app.pending.is_none() {
+        assert!(Instant::now() < deadline, "No live diff update started");
+        app.check_repository(&ctx, true);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(app.pending, Some(super::super::jobs::UPDATING_WORKING_DIFF));
+    assert!(
+        app.view.is_some(),
+        "Keep the visible diff during live refresh"
+    );
+    assert_eq!(
+        bytes(&app).after.as_deref(),
+        Some(b"local changes\n".as_slice())
+    );
+    wait(&mut app);
     assert_eq!(
         bytes(&app).after.as_deref(),
         Some(b"another edit with the same status\n".as_slice())
@@ -237,6 +261,17 @@ fn background_checks_notice_files_and_commits_without_resetting_the_view() -> Re
         Some(b"another edit with the same status\n".as_slice())
     );
 
+    git(&["add", "package-lock.json"])?;
+    check(&mut app);
+    assert_eq!(app.working_side, WorkingSide::Staged);
+    assert_eq!(
+        bytes(&app).after.as_deref(),
+        Some(b"unstaged change\n".as_slice())
+    );
+    git(&["reset", "-q", "HEAD", "--", "package-lock.json"])?;
+    check(&mut app);
+    assert_eq!(app.working_side, WorkingSide::Unstaged);
+    assert_eq!(app.working_selection().unwrap().file.index, b'?');
     git(&["add", "package-lock.json"])?;
     git(&["commit", "-m", "Lockfile changed"])?;
     check(&mut app);

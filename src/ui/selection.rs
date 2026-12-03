@@ -97,12 +97,14 @@ impl RepoView {
         self.reveal_selected_file = false;
         self.view = None;
         self.raw = None;
+        self.summary.clear_selection();
         self.working_bytes = None;
         self.show_raw = false;
         self.show_all = false;
         self.jump = None;
         self.active_change = None;
         self.layout = None;
+        self.syntax = Default::default();
     }
 
     pub(super) fn comparison(&self) -> Option<(Repo, Comparison)> {
@@ -118,31 +120,33 @@ impl RepoView {
     }
 
     pub(super) fn request_patch(&mut self, ctx: &egui::Context) {
-        if self.raw.is_some() {
-            return;
-        }
-        if let Some(selection) = self.working_selection() {
-            let (Some(repo), Some(bytes)) = (self.repo.clone(), self.working_bytes.clone()) else {
-                return;
-            };
+        if self.raw.is_none()
+            && let Some(load) = self.patch_loader()
+        {
             self.work(ctx, "Loading Git patch…", move || {
-                Ok(Loaded::Patch(repo.working_patch(
+                Ok(Loaded::Patch(load()))
+            });
+        }
+    }
+
+    pub(super) fn patch_loader(
+        &self,
+    ) -> Option<Box<dyn FnOnce() -> anyhow::Result<String> + Send>> {
+        if self.show_working_tree {
+            let selection = self.working_selection()?;
+            let repo = self.repo.clone()?;
+            let bytes = self.working_bytes.clone()?;
+            return Some(Box::new(move || {
+                repo.working_patch(
                     &selection.file,
                     selection.side,
                     bytes.as_deref().map_err(String::as_str),
-                )))
-            });
-            return;
+                )
+            }));
         }
-        let Some(file) = self.file.map(|index| self.files[index].clone()) else {
-            return;
-        };
-        let Some((repo, comparison)) = self.comparison() else {
-            return;
-        };
-        self.work(ctx, "Loading Git patch…", move || {
-            Ok(Loaded::Patch(repo.patch(&comparison, &file)))
-        });
+        let file = self.files.get(self.file?)?.clone();
+        let (repo, comparison) = self.comparison()?;
+        Some(Box::new(move || repo.patch(&comparison, &file)))
     }
 
     pub(super) fn select_history_commit(&mut self, ctx: &egui::Context, index: usize) {

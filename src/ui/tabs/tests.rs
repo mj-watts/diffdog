@@ -265,6 +265,7 @@ fn saved_session_reopens_tabs_commits_and_files() -> anyhow::Result<()> {
         .unwrap();
     working.choose_working_file(&ctx, file, WorkingSide::Staged, None);
     app.activate(&ctx, 1, false);
+    app.colour_syntax = true;
     let mut storage = Storage::default();
     app.save(&mut storage);
     drop(app);
@@ -273,6 +274,7 @@ fn saved_session_reopens_tabs_commits_and_files() -> anyhow::Result<()> {
     focus(&ctx);
     let mut reopened = App::with_engine(Err("Not needed".into()));
     reopened.restore_session(&ctx, &storage);
+    assert!(reopened.colour_syntax);
     assert_eq!(reopened.active, 1);
     assert_eq!(reopened.tabs.len(), 3);
     poll_until(&mut reopened, &ctx, |app| {

@@ -1,7 +1,7 @@
 use super::{
     RepoView,
     file_tree::{FileRow, file_status, group_files},
-    jobs::{LOADING_HISTORY, Loaded},
+    jobs::{LOADING_HISTORY, Loaded, UPDATING_WORKING_DIFF},
 };
 use crate::{
     git::{FileCounts, Repo, WorkingContent, WorkingFile, WorkingSide},
@@ -21,8 +21,8 @@ pub(super) struct WorkingSelection {
 }
 
 impl WorkingSelection {
-    pub(super) fn read(&self, repo: &Repo) -> WorkingBytes {
-        repo.working_content(&self.file, self.side)
+    pub(super) fn read(&self, repo: &Repo, previous: Option<&WorkingContent>) -> WorkingBytes {
+        repo.working_content(&self.file, self.side, previous)
             .map(Arc::new)
             .map_err(|error| format!("{error:#}"))
     }
@@ -118,13 +118,8 @@ impl RepoView {
             }
         } else if let Some((selection, bytes)) = preview
             && Some(&selection) == previous.as_ref()
-            && self.working_bytes.as_ref() != Some(&bytes)
-            && let Some(index) = self.file
         {
-            let (raw, all) = (self.show_raw, self.show_all);
-            self.choose_working_file(ctx, index, selection.side, Some(bytes));
-            self.show_raw = raw;
-            self.show_all = all;
+            self.update_working_diff(ctx, selection, bytes);
         }
     }
 
@@ -193,11 +188,11 @@ impl RepoView {
             side,
         };
         let bytes = preview.and_then(|(selection, bytes)| (selection == selected).then_some(bytes));
-        if previous.as_ref() == Some(&selected)
-            && self.working_bytes.is_some()
-            && (bytes.is_none() || self.working_bytes == bytes)
-        {
+        if previous.as_ref() == Some(&selected) && self.working_bytes.is_some() {
             self.file = Some(index);
+            if let Some(bytes) = bytes {
+                self.update_working_diff(ctx, selected, bytes);
+            }
         } else {
             self.choose_working_file(ctx, index, side, bytes);
         }
@@ -221,17 +216,46 @@ impl RepoView {
         let selection = WorkingSelection { file, side };
         let engine = self.engine.clone();
         self.work(ctx, "Comparing working changes…", move || {
-            let bytes = bytes.unwrap_or_else(|| selection.read(&repo));
-            let view = structural::working_view(
-                engine,
-                &repo,
-                &selection.file,
-                side,
-                bytes.as_deref().map_err(String::as_str),
-            );
-            Ok(Loaded::WorkingChange(bytes, view))
+            let bytes = bytes.unwrap_or_else(|| selection.read(&repo, None));
+            Ok(render_working_diff(engine, &repo, &selection, bytes, false))
         });
     }
+
+    fn update_working_diff(
+        &mut self,
+        ctx: &egui::Context,
+        selection: WorkingSelection,
+        bytes: WorkingBytes,
+    ) {
+        if self.working_bytes.as_ref() == Some(&bytes) {
+            return;
+        }
+        let Some(repo) = self.repo.clone() else {
+            return;
+        };
+        let engine = self.engine.clone();
+        let show_raw = self.show_raw;
+        // Keep the current view and its bytes together until the replacement is ready.
+        self.work(ctx, UPDATING_WORKING_DIFF, move || {
+            Ok(render_working_diff(
+                engine, &repo, &selection, bytes, show_raw,
+            ))
+        });
+    }
+}
+
+fn render_working_diff(
+    engine: Result<structural::Engine, String>,
+    repo: &Repo,
+    selection: &WorkingSelection,
+    bytes: WorkingBytes,
+    show_raw: bool,
+) -> Loaded {
+    let content = bytes.as_deref().map_err(String::as_str);
+    let view = structural::working_view(engine, repo, &selection.file, selection.side, content);
+    let patch = (show_raw && !matches!(view, structural::View::Raw { .. }))
+        .then(|| repo.working_patch(&selection.file, selection.side, content));
+    Loaded::WorkingChange(bytes, view, patch)
 }
 
 pub(super) fn working_side_label(file: &WorkingFile, side: WorkingSide) -> &'static str {

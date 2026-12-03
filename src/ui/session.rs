@@ -21,6 +21,8 @@ pub(super) struct Selection {
 pub(super) struct Session {
     pub tabs: Vec<SavedTab>,
     pub active: usize,
+    #[serde(default)]
+    pub colour_syntax: bool,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

@@ -4,7 +4,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
-use std::{collections::BTreeMap, ffi::OsStr, fs, path::PathBuf, process::Command};
+use std::{collections::BTreeMap, ffi::OsStr, fs, path::PathBuf, process::Command, sync::Arc};
 
 pub const VERSION: &str = "0.72.0";
 const MAX_JSON: usize = 12 * 1024 * 1024;
@@ -76,7 +76,7 @@ impl Engine {
 pub enum View {
     Rows {
         label: String,
-        rows: Vec<Row>,
+        rows: Arc<[Row]>,
     },
     Notice(String),
     Raw {
@@ -192,118 +192,6 @@ pub fn working_view(
     }
 }
 
-pub struct FullFile {
-    pub label: String,
-    pub rows: Vec<Row>,
-    pub syntax: [Vec<Vec<crate::syntax::Span>>; 2],
-}
-
-pub fn full_file(engine: Result<Engine, String>, repo: &Repo, file: &File) -> Result<FullFile> {
-    let old = repo
-        .blob(file.old.as_ref())
-        .context("Could not load the before revision")?;
-    let new = repo
-        .blob(file.new.as_ref())
-        .context("Could not load the after revision")?;
-    full_bytes(
-        engine,
-        &file.old_path,
-        &file.new_path,
-        file.old.as_ref().map(|_| old.as_slice()),
-        file.new.as_ref().map(|_| new.as_slice()),
-    )
-}
-
-pub fn full_bytes(
-    engine: Result<Engine, String>,
-    old_path: &OsStr,
-    new_path: &OsStr,
-    before: Option<&[u8]>,
-    after: Option<&[u8]>,
-) -> Result<FullFile> {
-    let old = before.unwrap_or_default();
-    let new = after.unwrap_or_default();
-    ensure!(
-        !old.contains(&0) && !new.contains(&0),
-        "Binary files cannot be shown in the source viewer"
-    );
-    let old_text = std::str::from_utf8(old).context("Before revision is not UTF-8 text")?;
-    let new_text = std::str::from_utf8(new).context("After revision is not UTF-8 text")?;
-    let path = if after.is_some() { new_path } else { old_path };
-    let (label, rows) = if before.is_none() || after.is_none() {
-        let before = after.is_none();
-        let text = if before { old_text } else { new_text };
-        let label = if before { "Deleted file" } else { "Added file" };
-        (
-            label.into(),
-            one_side(&text.lines().collect::<Vec<_>>(), before),
-        )
-    } else if old == new {
-        (
-            "No file content changes".into(),
-            unaligned_rows(old_text, new_text),
-        )
-    } else {
-        let compared = match engine {
-            Ok(engine) => {
-                let report = engine.compare(path, old, new);
-                if report.as_ref().is_ok_and(|r| r.language == "Binary") {
-                    bail!("Binary files cannot be shown in the source viewer");
-                }
-                report.and_then(|report| render_report(report, old, new))
-            }
-            Err(error) => Err(anyhow::Error::msg(error)),
-        };
-        match compared {
-            Ok(View::Rows { label, rows }) => (label, rows),
-            Ok(View::Notice(label)) => (
-                format!(
-                    "{} · shown by line number",
-                    label.split(". Use the Git patch").next().unwrap_or(&label)
-                ),
-                unaligned_rows(old_text, new_text),
-            ),
-            Ok(View::Raw { .. }) => unreachable!("render_report does not create raw patches"),
-            Err(_) => (
-                "Diff alignment unavailable · shown by line number without change highlights"
-                    .into(),
-                unaligned_rows(old_text, new_text),
-            ),
-        }
-    };
-    let syntax = [
-        crate::syntax::highlight(old_path, rows.iter().filter_map(|row| row.old.as_ref())),
-        crate::syntax::highlight(new_path, rows.iter().filter_map(|row| row.new.as_ref())),
-    ];
-    Ok(FullFile {
-        label,
-        rows,
-        syntax,
-    })
-}
-
-fn unaligned_rows(old: &str, new: &str) -> Vec<Row> {
-    let mut old = old.lines();
-    let mut new = new.lines();
-    let mut rows = Vec::new();
-    loop {
-        let line = |text: &str| Line {
-            number: rows.len() + 1,
-            text: text.into(),
-            changes: Vec::new(),
-        };
-        let row = Row {
-            old: old.next().map(line),
-            new: new.next().map(line),
-        };
-        if row.old.is_none() && row.new.is_none() {
-            break;
-        }
-        rows.push(row);
-    }
-    rows
-}
-
 fn build_view(engine: Result<Engine, String>, repo: &Repo, file: &File) -> Result<View> {
     ensure!(
         file.old
@@ -384,13 +272,13 @@ fn render_report(report: Report, old: &[u8], new: &[u8]) -> Result<View> {
         Status::Created if old.is_empty() => {
             return Ok(View::Rows {
                 label,
-                rows: one_side(&new_lines, false),
+                rows: one_side(&new_lines, false).into(),
             });
         }
         Status::Deleted if new.is_empty() => {
             return Ok(View::Rows {
                 label,
-                rows: one_side(&old_lines, true),
+                rows: one_side(&old_lines, true).into(),
             });
         }
         Status::Changed => {}
@@ -446,7 +334,10 @@ fn render_report(report: Report, old: &[u8], new: &[u8]) -> Result<View> {
         rows.iter().any(Row::changed),
         "Difftastic reported changes without any visible highlights"
     );
-    Ok(View::Rows { label, rows })
+    Ok(View::Rows {
+        label,
+        rows: rows.into(),
+    })
 }
 
 fn real_line(

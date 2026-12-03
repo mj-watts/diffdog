@@ -35,7 +35,7 @@ fn pane_titles_align_with_code_and_only_changed_gutters_are_colored() {
             diff_color(false, dark),
             ui.visuals().weak_text_color(),
         ];
-        let layout = CodeLayout::new(ui, &rows, 500.0, true);
+        let layout = CodeLayout::build(ui, &rows, 500.0, true, None);
         layout.paint_titles(ui);
         ScrollArea::vertical().show_viewport(ui, |ui, viewport| layout.paint(ui, viewport, None));
     });
@@ -66,6 +66,155 @@ fn pane_titles_align_with_code_and_only_changed_gutters_are_colored() {
 }
 
 #[test]
+fn syntax_mode_shades_contiguous_changes_across_wrapping_and_blank_lines() {
+    let line = |number, text: &str, changes| Line {
+        number,
+        text: text.into(),
+        changes,
+    };
+    let rows = [
+        Row {
+            old: None,
+            new: Some(line(
+                1,
+                "let named_value = call(first_arg, second_arg);",
+                vec![(0, 3)],
+            )),
+        },
+        Row {
+            old: None,
+            new: Some(line(2, "", vec![])),
+        },
+        Row {
+            old: Some(line(1, "same", vec![])),
+            new: Some(line(3, "same", vec![])),
+        },
+        Row {
+            old: Some(line(2, "call(old);", vec![(5, 8)])),
+            new: Some(line(4, "call(new);", vec![(5, 8)])),
+        },
+    ];
+    let mut expected = Vec::new();
+    let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        let dark = ui.visuals().dark_mode;
+        let layout = CodeLayout::build(ui, &rows, 300.0, true, Some(&[vec![], vec![]]));
+        let isolated = layout.lines[0].new.as_ref().unwrap();
+        assert!(isolated.galley.rows.len() > 1);
+        assert!(
+            isolated
+                .galley
+                .job
+                .sections
+                .iter()
+                .all(|s| s.format.background == Color32::TRANSPARENT)
+        );
+        let paired = layout.lines[3].new.as_ref().unwrap();
+        assert!(
+            paired
+                .galley
+                .job
+                .sections
+                .iter()
+                .any(|s| s.format.background != Color32::TRANSPARENT)
+        );
+
+        let origin = ui.next_widget_position();
+        let after = diff_color(false, dark).gamma_multiply(0.035);
+        let before = diff_color(true, dark).gamma_multiply(0.035);
+        let expected_rect = |x: f32, top, bottom| {
+            egui::Rect::from_min_max(
+                origin + vec2(x + GUTTER, top),
+                origin + vec2(x + 150.0, bottom),
+            )
+        };
+        expected.push((expected_rect(0.0, layout.lines[3].y, layout.height), before));
+        expected.push((expected_rect(150.0, 0.0, layout.lines[2].y), after));
+        expected.push((
+            expected_rect(150.0, layout.lines[3].y, layout.height),
+            after,
+        ));
+        let viewport = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, layout.height));
+        layout.paint(ui, viewport, None);
+    });
+    output.textures_delta.clear();
+    let tints: Vec<_> = output
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Rect(rect) if expected.iter().any(|&(_, tint)| rect.fill == tint) => {
+                Some((rect.rect, rect.fill))
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tints, expected);
+}
+
+#[test]
+fn syntax_mode_does_not_mark_unpaired_lines_without_changes() {
+    let rows = [Row {
+        old: None,
+        new: Some(Line {
+            number: 1,
+            text: "unaligned source".into(),
+            changes: vec![],
+        }),
+    }];
+    let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        let layout = CodeLayout::build(ui, &rows, 300.0, true, Some(&[vec![], vec![]]));
+        assert!(!layout.lines[0].new.as_ref().unwrap().changed);
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
+fn syntax_coloring_is_independent_of_showing_hidden_context() {
+    let rows: Vec<_> = (1..=20)
+        .map(|number| Row {
+            old: None,
+            new: Some(Line {
+                number,
+                text: "let item = 1;".into(),
+                changes: if number == 10 { vec![(11, 12)] } else { vec![] },
+            }),
+        })
+        .collect();
+    let token_color = [180, 160, 220];
+    let syntax = [
+        vec![],
+        (0..20)
+            .map(|_| {
+                vec![crate::syntax::Span {
+                    bytes: 0..3,
+                    dark: token_color,
+                    light: token_color,
+                }]
+            })
+            .collect(),
+    ];
+    let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+        let compact = CodeLayout::build(ui, &rows, 500.0, false, Some(&syntax));
+        let full = CodeLayout::build(ui, &rows, 500.0, true, Some(&syntax));
+        assert!(compact.row_y(0).is_none());
+        assert_eq!(full.row_y(0), Some(0.0));
+        assert!(compact.needs_rebuild(500.0, ui.visuals().dark_mode, false));
+        for layout in [compact, full] {
+            let row = layout
+                .lines
+                .iter()
+                .find(|row| row.index == Some(9))
+                .unwrap();
+            let cell = row.new.as_ref().unwrap();
+            assert_eq!(
+                cell.galley.job.sections[0].format.color,
+                Color32::from_rgb(180, 160, 220)
+            );
+        }
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
 fn wrapped_code_still_has_one_source_number() {
     let text = "let name = \"a long source line that should wrap several times before it ends\";";
     let rows = [Row {
@@ -82,7 +231,7 @@ fn wrapped_code_still_has_one_source_number() {
     }];
     let context = egui::Context::default();
     let mut output = context.run_ui(egui::RawInput::default(), |ui| {
-        let layout = CodeLayout::new(ui, &rows, 300.0, true);
+        let layout = CodeLayout::build(ui, &rows, 300.0, true, None);
         assert_eq!(layout.lines.len(), 1);
         let row = &layout.lines[0];
         let old_cell = row.old.as_ref().unwrap();
