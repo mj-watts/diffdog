@@ -6,12 +6,23 @@ use eframe::{
 use std::time::{Duration, Instant};
 
 fn git_repo(directory: &Path) -> anyhow::Result<()> {
+    git(
+        directory,
+        &["init", "--initial-branch=trunk", "--template="],
+    )
+}
+
+fn git(directory: &Path, args: &[&str]) -> anyhow::Result<()> {
     crate::process::run(
         std::process::Command::new("/usr/bin/git")
             .current_dir(directory)
             .env("GIT_CONFIG_GLOBAL", "/dev/null")
             .env("GIT_CONFIG_NOSYSTEM", "1")
-            .args(["init", "--initial-branch=trunk", "--template="]),
+            .env("GIT_AUTHOR_NAME", "Fixture")
+            .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
+            .env("GIT_COMMITTER_NAME", "Fixture")
+            .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
+            .args(args),
         8192,
     )?;
     Ok(())
@@ -131,6 +142,157 @@ fn new_empty_tab_is_selected_and_reused_when_opening_a_repository() -> anyhow::R
     assert_eq!(app.tabs[1].view.id, id);
     poll_until(&mut app, &ctx, |app| app.tabs[1].view.repo.is_some());
     assert!(app.tabs[0].path().is_none());
+    Ok(())
+}
+
+#[test]
+fn returning_to_working_tree_reopens_selected_file_and_falls_back_when_removed()
+-> anyhow::Result<()> {
+    let repo = tempfile::tempdir()?;
+    git_repo(repo.path())?;
+    git(repo.path(), &["commit", "--allow-empty", "-m", "Baseline"])?;
+    let removed = repo.path().join("z.txt");
+    std::fs::write(repo.path().join("a.txt"), "first\n")?;
+    std::fs::write(&removed, "second\n")?;
+    let ctx = egui::Context::default();
+    focus(&ctx);
+    let mut app = App::with_engine(Err("Not needed".into()));
+    app.open(&ctx, repo.path().to_owned());
+    poll_until(&mut app, &ctx, |app| {
+        app.tabs[0].view.working_files.is_some()
+    });
+    let view = &mut app.tabs[0].view;
+    view.select_working_tree(&ctx);
+    let file = view
+        .files
+        .iter()
+        .position(|file| file.new_path == "z.txt")
+        .unwrap();
+    view.choose_file(&ctx, file);
+    view.select_history_commit(&ctx, 0);
+    view.select_working_tree(&ctx);
+    let selected = |app: &App, path: &str| {
+        app.tabs[0]
+            .view
+            .working_selection()
+            .is_some_and(|item| item.file.path == path)
+    };
+    assert!(selected(&app, "z.txt"));
+    std::fs::remove_file(removed)?;
+    let view = &mut app.tabs[0].view;
+    view.next_check = None;
+    view.snapshot = None;
+    poll_until(&mut app, &ctx, |app| {
+        selected(app, "a.txt") && app.tabs[0].view.view.is_some()
+    });
+    let view = &mut app.tabs[0].view;
+    view.select_history_commit(&ctx, 0);
+    view.select_working_tree(&ctx);
+    assert!(selected(&app, "a.txt"));
+    Ok(())
+}
+
+#[test]
+fn saved_session_reopens_tabs_commits_and_files() -> anyhow::Result<()> {
+    use crate::git::WorkingSide;
+    #[derive(Default)]
+    struct Storage(std::collections::HashMap<String, String>);
+    impl eframe::Storage for Storage {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.into(), value);
+        }
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+        fn flush(&mut self) {}
+    }
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let work = second.path().join("two.txt");
+    git_repo(first.path())?;
+    git_repo(second.path())?;
+    for path in ["a.txt", "z.txt"] {
+        std::fs::write(first.path().join(path), "one\n")?;
+    }
+    git(first.path(), &["add", "."])?;
+    git(first.path(), &["commit", "-m", "Saved commit"])?;
+    git(
+        first.path(),
+        &["commit", "--allow-empty", "-m", "Branch tip"],
+    )?;
+    git(first.path(), &["branch", "saved-branch"])?;
+    std::fs::write(second.path().join("one.txt"), "first\n")?;
+    std::fs::write(&work, "staged\n")?;
+    git(second.path(), &["add", "two.txt"])?;
+    std::fs::write(&work, "unstaged\n")?;
+
+    let ctx = egui::Context::default();
+    focus(&ctx);
+    let mut app = App::with_engine(Err("Not needed".into()));
+    app.open(&ctx, first.path().to_owned());
+    app.open(&ctx, second.path().to_owned());
+    app.new_tab(&ctx, false);
+    poll_until(&mut app, &ctx, |app| {
+        app.tabs[0].view.repo.is_some() && app.tabs[1].view.working_files.is_some()
+    });
+    let first_view = &mut app.tabs[0].view;
+    let branch = first_view
+        .refs
+        .iter()
+        .position(|r| r.name == "Branch: saved-branch")
+        .unwrap();
+    first_view.history(&ctx, branch, false);
+    poll_until(&mut app, &ctx, |app| app.tabs[0].view.pending.is_none());
+    app.tabs[0].view.select_history_commit(&ctx, 1);
+    poll_until(&mut app, &ctx, |app| app.tabs[0].view.files.len() == 2);
+    let first_view = &mut app.tabs[0].view;
+    let saved_id = first_view.commits[1].id.clone();
+    let file = first_view
+        .files
+        .iter()
+        .position(|file| file.new_path == "z.txt")
+        .unwrap();
+    first_view.choose_file(&ctx, file);
+    let working = &mut app.tabs[1].view;
+    working.select_working_tree(&ctx);
+    let file = working
+        .files
+        .iter()
+        .position(|file| file.new_path == "two.txt")
+        .unwrap();
+    working.choose_working_file(&ctx, file, WorkingSide::Staged, None);
+    app.activate(&ctx, 1, false);
+    let mut storage = Storage::default();
+    app.save(&mut storage);
+    drop(app);
+
+    let ctx = egui::Context::default();
+    focus(&ctx);
+    let mut reopened = App::with_engine(Err("Not needed".into()));
+    reopened.restore_session(&ctx, &storage);
+    assert_eq!(reopened.active, 1);
+    assert_eq!(reopened.tabs.len(), 3);
+    poll_until(&mut reopened, &ctx, |app| {
+        app.tabs[0].view.view.is_some() && app.tabs[1].view.view.is_some()
+    });
+    let first_view = &reopened.tabs[0].view;
+    assert_eq!(
+        first_view.refs[first_view.reference].name,
+        "Branch: saved-branch"
+    );
+    assert_eq!(
+        first_view.commits[first_view.selected.unwrap()].id,
+        saved_id
+    );
+    assert_eq!(first_view.files[first_view.file.unwrap()].new_path, "z.txt");
+    let working = &reopened.tabs[1].view;
+    assert!(working.show_working_tree);
+    assert_eq!(working.files[working.file.unwrap()].new_path, "two.txt");
+    assert_eq!(working.working_side, WorkingSide::Staged);
+    assert!(reopened.tabs[2].path().is_none());
     Ok(())
 }
 

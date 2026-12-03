@@ -1,3 +1,7 @@
+mod file_counts;
+
+pub use file_counts::FileCounts;
+
 use crate::process::{run, run_diff};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
@@ -35,6 +39,7 @@ pub struct Commit {
     pub committed_date: String,
     pub subject: String,
     pub body: String,
+    pub file_counts: Option<FileCounts>,
 }
 
 #[derive(Clone, Debug)]
@@ -72,7 +77,7 @@ impl File {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum WorkingSide {
     Staged,
     Unstaged,
@@ -152,7 +157,7 @@ impl WorkingFile {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub struct Comparison {
     pub commit: String,
     pub parent: Option<String>,
@@ -456,8 +461,10 @@ impl Repo {
                 committed_date: get()?,
                 subject: get()?,
                 body: get()?,
+                file_counts: None,
             });
         }
+        self.load_file_counts(&mut commits);
         Ok(commits)
     }
 
@@ -955,6 +962,49 @@ mod tests {
     }
 
     #[test]
+    fn history_counts_files_by_status_including_renames_and_empty_commits() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = Repo(dir.path().to_owned());
+        git(&repo, &["init", "--initial-branch=base", "--template="])?;
+        for (name, text) in [
+            ("edit.txt", "one\n"),
+            ("remove.txt", "two\n"),
+            ("old.txt", "three\n"),
+        ] {
+            fs::write(dir.path().join(name), text)?;
+        }
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-m", "Root"])?;
+        fs::write(dir.path().join("edit.txt"), "edited\n")?;
+        fs::write(dir.path().join("new\nfile.txt"), "added\n")?;
+        git(&repo, &["mv", "old.txt", "renamed.txt"])?;
+        git(&repo, &["rm", "remove.txt"])?;
+        git(&repo, &["add", "."])?;
+        git(&repo, &["commit", "-m", "Mixed"])?;
+        git(&repo, &["commit", "--allow-empty", "-m", "Empty"])?;
+        let history = repo.history(&repo.resolve("HEAD")?, 0)?;
+        assert_eq!(
+            history
+                .iter()
+                .map(|commit| commit.file_counts)
+                .collect::<Vec<_>>(),
+            [
+                Some(FileCounts::default()),
+                Some(FileCounts {
+                    modified: 2,
+                    added: 1,
+                    deleted: 1
+                }),
+                Some(FileCounts {
+                    added: 3,
+                    ..Default::default()
+                }),
+            ]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn merge_can_compare_each_parent() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let repo = Repo(dir.path().to_owned());
@@ -973,6 +1023,13 @@ mod tests {
         let commits = repo.history(&id, 0)?;
         let merge = &commits[0];
         assert_eq!(merge.parents.len(), 2);
+        assert_eq!(
+            merge.file_counts,
+            Some(FileCounts {
+                added: 1,
+                ..Default::default()
+            })
+        );
         for (parent, expected) in merge.parents.iter().zip(["side.txt", "base.txt"]) {
             let comparison = Comparison {
                 commit: id.clone(),

@@ -37,7 +37,11 @@ impl RepoView {
                 && self.selected.is_some()
                 && self.error.is_none()
             {
-                ui.label("No files changed in this comparison.");
+                ui.label(if self.files.is_empty() {
+                    "No files changed in this comparison."
+                } else {
+                    "Select a file to view its diff."
+                });
             }
             return;
         };

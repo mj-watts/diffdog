@@ -1,11 +1,57 @@
 use crate::git::File;
 use eframe::egui::{self, Color32, RichText, Ui, vec2};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     path::{Path, PathBuf},
 };
 
-pub(super) const FILE_ROW_HEIGHT: f32 = 26.0;
+pub(super) const FILE_ROW_HEIGHT: f32 = 18.0;
+
+pub(super) fn compact_rows(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
+    ui.scope(|ui| {
+        let spacing = ui.spacing_mut();
+        spacing.item_spacing.y = 1.0;
+        spacing.button_padding.y = 0.0;
+        spacing.interact_size.y = FILE_ROW_HEIGHT;
+        show(ui);
+    });
+}
+
+// The header and tree share one scroll area. Reserve the tree's full height but
+// only create widgets for the rows that intersect the scroll area's clip rect.
+pub(super) fn show_visible_rows(
+    ui: &mut Ui,
+    count: usize,
+    reveal: Option<usize>,
+    show: impl FnOnce(&mut Ui, std::ops::Range<usize>),
+) {
+    let spacing = ui.spacing().item_spacing.y;
+    let step = FILE_ROW_HEIGHT + spacing;
+    let top = ui.next_widget_position().y;
+    let clip = ui.clip_rect();
+    let columns = ui.max_rect().x_range();
+    let first = (((clip.top() - top) / step).floor() as usize).min(count);
+    let end = (((clip.bottom() - top) / step).ceil() as usize).min(count);
+    if let Some(index) = reveal {
+        let y = top + index as f32 * step;
+        if y < clip.top() || y + FILE_ROW_HEIGHT > clip.bottom() {
+            ui.scroll_to_rect(
+                egui::Rect::from_x_y_ranges(columns, y..=y + FILE_ROW_HEIGHT),
+                None,
+            );
+        }
+    }
+    if first < end {
+        let rect = egui::Rect::from_x_y_ranges(
+            columns,
+            top + first as f32 * step..=top + end as f32 * step,
+        );
+        let mut rows = ui.new_child(egui::UiBuilder::new().id_salt("file-rows").max_rect(rect));
+        rows.skip_ahead_auto_ids(first);
+        show(&mut rows, first..end);
+    }
+    ui.allocate_space(vec2(0.0, (count as f32 * step - spacing).max(0.0)));
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum FileRow {
@@ -55,48 +101,85 @@ impl Directory<'_> {
     }
 }
 
-pub(super) fn directory_row(ui: &mut Ui, path: &Path, depth: usize) {
-    show_directory_row(ui, path, depth, true);
+pub(super) fn visible_rows<'a>(
+    rows: &'a [FileRow],
+    collapsed: &'a HashSet<PathBuf>,
+) -> impl Iterator<Item = &'a FileRow> {
+    let mut hidden_below = None;
+    rows.iter().filter(move |row| {
+        let depth = match row {
+            FileRow::Directory { depth, .. } | FileRow::File { depth, .. } => *depth,
+        };
+        if hidden_below.is_some_and(|parent| depth > parent) {
+            return false;
+        }
+        hidden_below = match row {
+            FileRow::Directory { path, depth } if collapsed.contains(path) => Some(*depth),
+            _ => None,
+        };
+        true
+    })
 }
 
-pub(super) fn show_directory_row(ui: &mut Ui, path: &Path, depth: usize, truncate: bool) {
+pub(super) fn toggle_directory(collapsed: &mut HashSet<PathBuf>, path: PathBuf) {
+    if !collapsed.remove(&path) {
+        collapsed.insert(path);
+    }
+}
+
+pub(super) fn show_directory_row(ui: &mut Ui, path: &Path, depth: usize, collapsed: bool) -> bool {
     let name = path
         .file_name()
         .map_or_else(|| "Repository root".into(), |name| name.to_string_lossy());
     let width = ui.available_width();
-    ui.horizontal(|ui| {
-        ui.set_min_height(FILE_ROW_HEIGHT);
-        if depth != 0 {
-            ui.add_space(if truncate {
-                tree_indent(depth - 1, width)
-            } else {
-                (depth - 1) as f32 * 12.0
-            });
-            let (icon, _) =
-                ui.allocate_exact_size(vec2(9.0, FILE_ROW_HEIGHT), egui::Sense::hover());
-            let c = icon.center();
-            ui.painter().line(
-                vec![
-                    c + vec2(-3.0, -1.5),
-                    c + vec2(0.0, 1.5),
-                    c + vec2(3.0, -1.5),
-                ],
-                egui::Stroke::new(1.0, ui.visuals().weak_text_color()),
+    let row = ui
+        .horizontal(|ui| {
+            ui.set_min_height(FILE_ROW_HEIGHT);
+            if depth != 0 {
+                ui.add_space(tree_indent(depth - 1, width));
+                let (icon, _) =
+                    ui.allocate_exact_size(vec2(9.0, FILE_ROW_HEIGHT), egui::Sense::hover());
+                let c = icon.center();
+                let points = if collapsed {
+                    [vec2(-1.5, -3.0), vec2(1.5, 0.0), vec2(-1.5, 3.0)]
+                } else {
+                    [vec2(-3.0, -1.5), vec2(0.0, 1.5), vec2(3.0, -1.5)]
+                };
+                ui.painter().line(
+                    points.map(|p| c + p).into(),
+                    egui::Stroke::new(1.0, ui.visuals().weak_text_color()),
+                );
+            }
+            // Keep the label at its natural width; a full-width add_sized cell centers it.
+            ui.add(
+                egui::Label::new(RichText::new(name.as_ref()).weak())
+                    .selectable(false)
+                    .truncate(),
             );
-        }
-        // Keep the label at its natural width; a full-width add_sized cell centers it.
-        let label = egui::Label::new(RichText::new(name.as_ref()).weak());
-        ui.add(if truncate {
-            label.truncate()
-        } else {
-            label.extend()
         })
-        .on_hover_text(if depth == 0 {
-            name
-        } else {
-            path.to_string_lossy()
-        });
+        .response;
+    if depth == 0 {
+        return false;
+    }
+    let action = if collapsed { "Expand" } else { "Collapse" };
+    let row = ui.interact(
+        row.rect,
+        ui.make_persistent_id(("directory", path)),
+        egui::Sense::click(),
+    );
+    row.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            ui.is_enabled(),
+            format!("{action} {name}"),
+        )
     });
+    if row.has_focus() {
+        super::shell::focus_ring(ui, &row);
+    }
+    row.on_hover_text(format!("{action} {}", path.display()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 pub(super) fn tree_indent(depth: usize, width: f32) -> f32 {
@@ -123,96 +206,4 @@ pub(super) fn file_status(status: &str, dark: bool) -> (&'static str, &'static s
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ui::test_support::collect_text;
-
-    #[test]
-    fn changed_files_group_by_directory_with_renames_under_the_destination() {
-        let file = |old: &str, new: &str| File {
-            status: "M".into(),
-            old_path: old.into(),
-            new_path: new.into(),
-            old: None,
-            new: None,
-        };
-        let files = [
-            file("src/z.rs", "src/z.rs"),
-            file("previous/tool.rs", "src/a.rs"),
-            file("README.md", "README.md"),
-            file("test/fixtures/log.txt", "test/fixtures/log.txt"),
-        ];
-        assert_eq!(
-            group_files(&files),
-            [
-                FileRow::Directory {
-                    path: "".into(),
-                    depth: 0
-                },
-                FileRow::File { index: 2, depth: 1 },
-                FileRow::Directory {
-                    path: "src".into(),
-                    depth: 1
-                },
-                FileRow::File { index: 1, depth: 2 },
-                FileRow::File { index: 0, depth: 2 },
-                FileRow::Directory {
-                    path: "test".into(),
-                    depth: 1
-                },
-                FileRow::Directory {
-                    path: "test/fixtures".into(),
-                    depth: 2
-                },
-                FileRow::File { index: 3, depth: 3 }
-            ]
-        );
-    }
-
-    #[test]
-    fn directory_labels_follow_indentation_not_text_width() {
-        let mut left = 0.0;
-        let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
-            ui.allocate_ui(vec2(240.0, 120.0), |ui| {
-                ui.set_width(240.0);
-                left = ui.next_widget_position().x;
-                directory_row(ui, Path::new(""), 0);
-                directory_row(ui, Path::new("src"), 1);
-                directory_row(ui, Path::new("long-directory-name"), 1);
-                directory_row(ui, Path::new("src/nested"), 2);
-            });
-        });
-        output.textures_delta.clear();
-        let mut texts = Vec::new();
-        for shape in &output.shapes {
-            collect_text(&shape.shape, &mut texts);
-        }
-        let x = |name| {
-            texts
-                .iter()
-                .find(|text| text.galley.text() == name)
-                .unwrap()
-                .pos
-                .x
-        };
-        assert!((x("Repository root") - left).abs() < 1.0);
-        assert_eq!(x("src"), x("long-directory-name"));
-        assert!((x("nested") - x("src") - 12.0).abs() < 1.0);
-    }
-
-    #[test]
-    fn status_colors_remain_distinct_in_both_themes() {
-        for dark in [false, true] {
-            let statuses = ["M", "A", "D", "R100", "C85", "T", "U", "B", "X"]
-                .map(|status| file_status(status, dark));
-            assert_eq!(
-                statuses.map(|(badge, _, _)| badge),
-                ["M", "A", "D", "R", "C", "T", "U", "B", "X"]
-            );
-            assert_eq!(statuses[3].1, "Renamed");
-            for pair in statuses.windows(2) {
-                assert_ne!(pair[0].2, pair[1].2);
-            }
-        }
-    }
-}
+mod tests;

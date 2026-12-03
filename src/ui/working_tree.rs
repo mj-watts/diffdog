@@ -4,7 +4,7 @@ use super::{
     jobs::{LOADING_HISTORY, Loaded},
 };
 use crate::{
-    git::{Repo, WorkingContent, WorkingFile, WorkingSide},
+    git::{FileCounts, Repo, WorkingContent, WorkingFile, WorkingSide},
     navigation::Target,
     structural,
 };
@@ -54,7 +54,30 @@ impl RepoView {
         self.error = None;
         self.files.clear();
         self.clear_diff();
-        self.rebuild_working_files(ctx, None, None);
+        self.next_check = None;
+        let previous = self
+            .working_files
+            .as_ref()
+            .and_then(|files| files.as_ref().ok())
+            .and_then(|files| self.remembered_working_selection(files));
+        let restoring = previous.is_some();
+        self.rebuild_working_files(ctx, previous, None);
+        if restoring && let Some(index) = self.file {
+            self.expand_file_parents(index);
+            self.reveal_selected_file = true;
+        }
+    }
+
+    fn remembered_working_selection(&self, files: &[WorkingFile]) -> Option<WorkingSelection> {
+        let (path, side) = self.remembered_working_file.as_ref()?;
+        let file = files
+            .iter()
+            .find(|file| &file.path == path && file.code(*side) != b' ')
+            .or_else(|| files.iter().find(|file| &file.path == path))?;
+        Some(WorkingSelection {
+            file: file.clone(),
+            side: *side,
+        })
     }
 
     pub(super) fn apply_working_snapshot(
@@ -63,18 +86,36 @@ impl RepoView {
         status: Option<Result<Vec<WorkingFile>>>,
         preview: Option<(WorkingSelection, WorkingBytes)>,
     ) {
-        let previous = self.working_selection();
+        let mut previous = self.working_selection();
+        let mut restored = false;
+        if self.show_working_tree
+            && previous.is_none()
+            && let Some(Ok(files)) = &status
+        {
+            previous = self.remembered_working_selection(files);
+            restored = previous.is_some();
+        }
         let changed = match (&self.working_files, &status) {
             (Some(Ok(old)), Some(Ok(new))) => old != new,
             (None, None) | (Some(Err(_)), Some(Err(_))) => false,
             _ => true,
         };
+        if changed {
+            self.working_counts = match &status {
+                Some(Ok(files)) => Some(FileCounts::for_working_tree(files)),
+                _ => None,
+            };
+        }
         self.working_files = status;
         if !self.show_working_tree {
             return;
         }
-        if changed {
+        if changed || restored {
             self.rebuild_working_files(ctx, previous, preview);
+            if restored && let Some(index) = self.file {
+                self.expand_file_parents(index);
+                self.reveal_selected_file = true;
+            }
         } else if let Some((selection, bytes)) = preview
             && Some(&selection) == previous.as_ref()
             && self.working_bytes.as_ref() != Some(&bytes)
@@ -137,6 +178,9 @@ impl RepoView {
         }
         let Some(index) = index else {
             self.clear_diff();
+            if self.working_files.as_ref().is_some_and(Result::is_ok) {
+                self.remembered_working_file = None;
+            }
             return;
         };
         let file = self.working_file(index).expect("displayed working file");
@@ -173,6 +217,7 @@ impl RepoView {
         self.clear_diff();
         self.file = Some(index);
         self.working_side = side;
+        self.remembered_working_file = Some((file.path.clone(), side));
         let selection = WorkingSelection { file, side };
         let engine = self.engine.clone();
         self.work(ctx, "Comparing working changes…", move || {

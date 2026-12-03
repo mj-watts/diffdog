@@ -1,7 +1,7 @@
 use super::{
     RepoView,
-    history_preview::HistoryPreview,
     jobs::{LOADING_HISTORY, Loaded, REFRESHING},
+    session::Selection,
     working_tree::{WorkingBytes, WorkingSelection},
 };
 use crate::{
@@ -27,18 +27,29 @@ pub(super) struct Snapshot {
 
 impl RepoView {
     pub(super) fn open(&mut self, ctx: &egui::Context, directory: PathBuf) {
+        self.open_restoring(ctx, directory, None);
+    }
+
+    pub(super) fn open_restoring(
+        &mut self,
+        ctx: &egui::Context,
+        directory: PathBuf,
+        selection: Option<Selection>,
+    ) {
         self.repo = None;
         self.refs.clear();
         self.has_working_tree = false;
         self.show_working_tree = false;
         self.working_files = None;
+        self.working_counts = None;
         self.snapshot = None;
         self.next_check = None;
         self.commits.clear();
-        self.history_preview = HistoryPreview::default();
         self.keyboard = Some(Target::Open);
         self.reference_cursor = None;
-        self.visible_file_rows = 0..0;
+        self.remembered_files.clear();
+        self.startup_selection = selection.clone();
+        self.remembered_working_file = None;
         self.reference = 0;
         self.more = false;
         self.selected = None;
@@ -48,8 +59,31 @@ impl RepoView {
             let repo = Repo::open(&directory)?;
             let has_working_tree = !repo.is_bare()?;
             let refs = repo.refs()?;
-            let history = repo.history(&refs[0].target, 0)?;
-            Ok(Loaded::Repository(repo, has_working_tree, refs, history))
+            let reference = refreshed_ref(
+                &refs,
+                selection
+                    .as_ref()
+                    .and_then(|saved| saved.reference.as_deref()),
+            );
+            let commit = selection.as_ref().and_then(|saved| {
+                saved
+                    .comparison
+                    .as_ref()
+                    .map(|comparison| comparison.commit.as_str())
+            });
+            let depth = selection
+                .as_ref()
+                .map_or(0, |saved| saved.history_depth.min(PAGE_SIZE * 256));
+            let (history, more) =
+                history_to_selection(&repo, &refs[reference].target, commit, depth)?;
+            Ok(Loaded::Repository(
+                repo,
+                has_working_tree,
+                refs,
+                reference,
+                history,
+                more,
+            ))
         });
     }
 
@@ -72,20 +106,12 @@ impl RepoView {
                 None => repo.refs()?,
             };
             let reference = refreshed_ref(&refs, reference.as_deref());
-            let selected = selected.as_deref();
-            let target = &refs[reference].target;
-            let mut history = repo.history(target, 0)?;
-            let mut more = history.len() == PAGE_SIZE;
-            // Try to keep a commit the user selected on an older page without
-            // traversing all of a rewritten history to find it.
-            while more
-                && history.len() <= previously_loaded
-                && selected.is_some_and(|id| !history.iter().any(|c| c.id == id))
-            {
-                let page = repo.history(target, history.len())?;
-                more = page.len() == PAGE_SIZE;
-                history.extend(page);
-            }
+            let (history, more) = history_to_selection(
+                &repo,
+                &refs[reference].target,
+                selected.as_deref(),
+                previously_loaded,
+            )?;
             Ok(Loaded::Refresh(refs, reference, history, more))
         });
     }
@@ -207,6 +233,26 @@ impl RepoView {
             Ok(Loaded::History(repo.history(&target, skip)?, append))
         });
     }
+}
+
+fn history_to_selection(
+    repo: &Repo,
+    target: &str,
+    selected: Option<&str>,
+    depth: usize,
+) -> Result<(Vec<crate::git::Commit>, bool)> {
+    let mut history = repo.history(target, 0)?;
+    let mut more = history.len() == PAGE_SIZE;
+    // Leave one page of headroom for new commits without traversing all of a rewritten history.
+    while more
+        && history.len() <= depth
+        && selected.is_some_and(|id| !history.iter().any(|commit| commit.id == id))
+    {
+        let page = repo.history(target, history.len())?;
+        more = page.len() == PAGE_SIZE;
+        history.extend(page);
+    }
+    Ok((history, more))
 }
 
 fn refreshed_ref(refs: &[Ref], reference: Option<&str>) -> usize {
