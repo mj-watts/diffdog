@@ -11,6 +11,7 @@ use std::{
     os::unix::ffi::OsStrExt,
     path::{Component, Path, PathBuf},
     process::Command,
+    sync::Arc,
 };
 
 pub const PAGE_SIZE: usize = 150;
@@ -42,7 +43,7 @@ pub struct Commit {
     pub file_counts: Option<FileCounts>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Entry {
     pub mode: String,
     pub oid: String,
@@ -83,10 +84,12 @@ pub enum WorkingSide {
     Unstaged,
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq, Hash)]
 pub struct WorkingContent {
-    pub before: Option<Vec<u8>>,
-    pub after: Option<Vec<u8>>,
+    pub before: Option<Arc<[u8]>>,
+    pub after: Option<Arc<[u8]>>,
+    pub(crate) before_entry: Option<Entry>,
+    pub(crate) after_entry: Option<Entry>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,14 +232,19 @@ impl Repo {
         parse_working_files(&bytes)
     }
 
-    pub fn working_content(&self, file: &WorkingFile, side: WorkingSide) -> Result<WorkingContent> {
+    pub fn working_content(
+        &self,
+        file: &WorkingFile,
+        side: WorkingSide,
+        previous: Option<&WorkingContent>,
+    ) -> Result<WorkingContent> {
         ensure!(
             !file.conflicted(),
             "This file has unresolved merge conflicts"
         );
         let code = file.code(side);
         ensure!(code != b' ', "No changes in this comparison");
-        let before = if matches!(code, b'A' | b'?') {
+        let before_entry = if matches!(code, b'A' | b'?') {
             None
         } else {
             let path = file.old_path(side);
@@ -244,24 +252,48 @@ impl Repo {
                 WorkingSide::Staged => &["ls-tree", "-z", "HEAD", "--"][..],
                 WorkingSide::Unstaged => &["ls-files", "--stage", "-z", "--"][..],
             };
-            Some(self.path_blob(command, path, side)?)
+            Some(self.path_entry(command, path, side)?)
         };
-        let after = if code == b'D' {
-            None
+        let after_entry = if code != b'D' && side == WorkingSide::Staged {
+            Some(self.path_entry(
+                &["ls-files", "--stage", "-z", "--"],
+                &file.path,
+                WorkingSide::Unstaged,
+            )?)
         } else {
-            Some(match side {
-                WorkingSide::Staged => self.path_blob(
-                    &["ls-files", "--stage", "-z", "--"],
-                    &file.path,
-                    WorkingSide::Unstaged,
-                )?,
-                WorkingSide::Unstaged => read_worktree_file(&self.0, Path::new(&file.path))?,
-            })
+            None
         };
-        Ok(WorkingContent { before, after })
+        let read_blob = |entry: &Entry| -> Result<Arc<[u8]>> {
+            // Recheck Git's entries every poll, but reuse immutable blob bytes.
+            if let Some(previous) = previous {
+                for (old_entry, bytes) in [
+                    (&previous.before_entry, &previous.before),
+                    (&previous.after_entry, &previous.after),
+                ] {
+                    if old_entry.as_ref() == Some(entry)
+                        && let Some(bytes) = bytes
+                    {
+                        return Ok(Arc::clone(bytes));
+                    }
+                }
+            }
+            Ok(self.blob(Some(entry))?.into())
+        };
+        let before = before_entry.as_ref().map(read_blob).transpose()?;
+        let after = if code != b'D' && side == WorkingSide::Unstaged {
+            Some(read_worktree_file(&self.0, Path::new(&file.path))?.into())
+        } else {
+            after_entry.as_ref().map(read_blob).transpose()?
+        };
+        Ok(WorkingContent {
+            before,
+            after,
+            before_entry,
+            after_entry,
+        })
     }
 
-    fn path_blob(&self, command: &[&str], path: &OsStr, source: WorkingSide) -> Result<Vec<u8>> {
+    fn path_entry(&self, command: &[&str], path: &OsStr, source: WorkingSide) -> Result<Entry> {
         let output = run(self.command().args(command).arg(path), MAX_METADATA)?;
         let mut records = output.split_terminator_nul();
         let record = records
@@ -282,10 +314,10 @@ impl Repo {
             | (WorkingSide::Unstaged, [mode, oid, "0"]) => (*mode, *oid),
             _ => bail!("Not a regular Git file revision"),
         };
-        self.blob(Some(&Entry {
+        Ok(Entry {
             mode: mode.into(),
             oid: oid.into(),
-        }))
+        })
     }
 
     pub fn working_patch(
@@ -324,7 +356,7 @@ impl Repo {
         let name = Path::new(&file.path)
             .file_name()
             .context("Missing file name")?;
-        let path = |label: &str, bytes: &Option<Vec<u8>>| -> Result<PathBuf> {
+        let path = |label: &str, bytes: &Option<Arc<[u8]>>| -> Result<PathBuf> {
             let Some(bytes) = bytes else {
                 return Ok(PathBuf::from("/dev/null"));
             };
@@ -707,6 +739,39 @@ mod tests {
     }
 
     #[test]
+    fn patches_treat_selected_filenames_as_literal_paths() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let repo = Repo(dir.path().to_owned());
+        git(&repo, &["init", "--initial-branch=base", "--template="])?;
+        fs::write(dir.path().join("a*.txt"), "selected file\n")?;
+        fs::write(dir.path().join("also.txt"), "other file\n")?;
+        git(&repo, &["add", "--", "."])?;
+        let selected = repo
+            .working_files()?
+            .into_iter()
+            .find(|file| file.path == "a*.txt")
+            .unwrap();
+        let content = repo.working_content(&selected, WorkingSide::Staged, None)?;
+        let staged = repo.working_patch(&selected, WorkingSide::Staged, Ok(&content))?;
+        git(&repo, &["commit", "-m", "Add files"])?;
+        let comparison = Comparison {
+            commit: repo.resolve("HEAD")?,
+            parent: None,
+        };
+        let selected = repo
+            .files(&comparison)?
+            .into_iter()
+            .find(|file| file.new_path == "a*.txt")
+            .unwrap();
+        let committed = repo.patch(&comparison, &selected)?;
+        for patch in [staged, committed] {
+            assert!(patch.contains("+selected file"), "{patch}");
+            assert!(!patch.contains("+other file"), "{patch}");
+        }
+        Ok(())
+    }
+
+    #[test]
     fn working_files_distinguish_staged_unstaged_and_untracked_paths() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let repo = Repo(dir.path().to_owned());
@@ -763,17 +828,32 @@ mod tests {
         let files = repo.working_files()?;
         assert_eq!(files.len(), 2);
         let tracked = &files[0];
-        let staged = repo.working_content(tracked, WorkingSide::Staged)?;
-        assert_eq!(staged.before.unwrap(), b"committed\n");
-        assert_eq!(staged.after.unwrap(), b"staged\n");
+        let staged = repo.working_content(tracked, WorkingSide::Staged, None)?;
+        assert_eq!(staged.before.as_deref(), Some(b"committed\n".as_slice()));
+        assert_eq!(staged.after.as_deref(), Some(b"staged\n".as_slice()));
+        let polled = repo.working_content(tracked, WorkingSide::Staged, Some(&staged))?;
+        assert!(Arc::ptr_eq(
+            staged.before.as_ref().unwrap(),
+            polled.before.as_ref().unwrap()
+        ));
+        assert!(Arc::ptr_eq(
+            staged.after.as_ref().unwrap(),
+            polled.after.as_ref().unwrap()
+        ));
         let staged_patch = repo.working_patch(tracked, WorkingSide::Staged, Err("not loaded"))?;
         assert!(staged_patch.contains("-committed\n+staged\n"));
-        let unstaged = repo.working_content(tracked, WorkingSide::Unstaged)?;
+        let unstaged = repo.working_content(tracked, WorkingSide::Unstaged, None)?;
         assert_eq!(unstaged.before.as_deref(), Some(b"staged\n".as_slice()));
         assert_eq!(unstaged.after.as_deref(), Some(b"unstaged\n".as_slice()));
+        let polled = repo.working_content(tracked, WorkingSide::Unstaged, Some(&unstaged))?;
+        assert!(Arc::ptr_eq(
+            unstaged.before.as_ref().unwrap(),
+            polled.before.as_ref().unwrap()
+        ));
+        assert_eq!(unstaged, polled);
         let patch = repo.working_patch(tracked, WorkingSide::Unstaged, Ok(&unstaged))?;
         assert!(patch.contains("-staged\n+unstaged\n"));
-        let untracked = repo.working_content(&files[1], WorkingSide::Unstaged)?;
+        let untracked = repo.working_content(&files[1], WorkingSide::Unstaged, None)?;
         assert!(untracked.before.is_none());
         assert!(
             repo.working_patch(&files[1], WorkingSide::Unstaged, Ok(&untracked))?
@@ -782,7 +862,7 @@ mod tests {
 
         fs::remove_file(&path)?;
         let deleted = &repo.working_files()?[0];
-        let content = repo.working_content(deleted, WorkingSide::Unstaged)?;
+        let content = repo.working_content(deleted, WorkingSide::Unstaged, None)?;
         assert!(content.after.is_none());
         assert!(
             repo.working_patch(deleted, WorkingSide::Unstaged, Ok(&content))?
@@ -905,22 +985,8 @@ mod tests {
                 .unwrap();
             assert_eq!((before.number, before.changes.len()), (2, 1));
             assert_eq!((after.number, after.changes.len()), (4, 1));
-            let full = crate::structural::full_file(
-                Engine::discover().map_err(|e| e.to_string()),
-                &repo,
-                file,
-            )?;
-            assert_eq!(full.label, "Structural diff · Rust");
-            let old: Vec<_> = full
-                .rows
-                .iter()
-                .filter_map(|row| row.old.as_ref())
-                .collect();
-            let new: Vec<_> = full
-                .rows
-                .iter()
-                .filter_map(|row| row.new.as_ref())
-                .collect();
+            let old: Vec<_> = rows.iter().filter_map(|row| row.old.as_ref()).collect();
+            let new: Vec<_> = rows.iter().filter_map(|row| row.new.as_ref()).collect();
             assert_eq!(
                 old.iter()
                     .map(|line| line.text.as_str())
@@ -932,8 +998,14 @@ mod tests {
                 [1, 2, 3, 4, 5, 6]
             );
             assert_eq!(new[3].changes, [(8, 10)]);
-            assert_eq!(full.syntax[0].len(), old.len());
-            assert_eq!(full.syntax[1].len(), new.len());
+            assert_eq!(
+                crate::syntax::highlight(&file.old_path, old.iter().copied()).len(),
+                old.len()
+            );
+            assert_eq!(
+                crate::syntax::highlight(&file.new_path, new.iter().copied()).len(),
+                new.len()
+            );
         }
         let unavailable = Comparison {
             commit: edited,
@@ -950,14 +1022,19 @@ mod tests {
         assert_eq!(file.status, "A");
         assert!(file.old.is_none());
         assert!(repo.patch(&root, file)?.contains("new file mode 100644"));
-        let full =
-            crate::structural::full_file(Err("Engine disabled in fixture".into()), &repo, file)?;
-        assert_eq!(full.label, "Added file");
-        assert!(
-            full.rows
-                .iter()
-                .all(|row| row.old.is_none() && row.changed())
-        );
+        if std::env::var_os("DIFFDOG_DIFFT").is_some() {
+            use crate::structural::{Engine, View, view};
+            let View::Rows { rows, .. } = view(
+                Engine::discover().map_err(|e| e.to_string()),
+                &repo,
+                &root,
+                file,
+            ) else {
+                bail!("Expected structural rows for added file");
+            };
+            assert!(!rows.is_empty());
+            assert!(rows.iter().all(|row| row.old.is_none() && row.changed()));
+        }
         Ok(())
     }
 

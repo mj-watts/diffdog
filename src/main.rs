@@ -2,6 +2,7 @@ mod git;
 mod navigation;
 mod process;
 mod structural;
+mod summary;
 mod syntax;
 mod ui;
 

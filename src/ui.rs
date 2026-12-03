@@ -3,14 +3,15 @@ mod commit_details;
 mod diff;
 mod file_tree;
 mod files;
-mod full_file;
 mod history;
 mod jobs;
 mod keyboard;
+mod minimap;
 mod repository;
 mod selection;
 mod session;
 mod shell;
+mod summary;
 mod tab_strip;
 mod tabs;
 mod working_tree;
@@ -29,7 +30,6 @@ use anyhow::Result;
 use code_layout::CodeLayout;
 use eframe::egui::{self, Ui};
 use file_tree::FileRow;
-use full_file::FullWindow;
 use jobs::Loaded;
 use repository::Snapshot;
 use session::Selection;
@@ -71,12 +71,13 @@ struct RepoView {
     file: Option<usize>,
     view: Option<View>,
     raw: Option<Result<String>>,
+    summary: summary::Summary,
     show_raw: bool,
     show_all: bool,
     jump: Option<usize>,
     active_change: Option<usize>,
     layout: Option<CodeLayout>,
-    full_window: Option<FullWindow>,
+    syntax: diff::SyntaxCache,
     keyboard: Option<Target>,
     arrows: Vec<Direction>,
     reveal_focus: bool,
@@ -121,12 +122,13 @@ impl RepoView {
             file: None,
             view: None,
             raw: None,
+            summary: Default::default(),
             show_raw: false,
             show_all: false,
             jump: None,
             active_change: None,
             layout: None,
-            full_window: None,
+            syntax: diff::SyntaxCache::default(),
             keyboard: Some(Target::Open),
             arrows: Vec::new(),
             reveal_focus: false,
@@ -141,14 +143,17 @@ impl RepoView {
         }
     }
 
-    fn show(&mut self, ui: &mut Ui) {
+    fn show(&mut self, ui: &mut Ui, colour_syntax: &mut bool) {
         if self.repo.is_some() {
             let frame = self.pane_frame(ui, Pane::Toolbar, egui::Frame::side_top_panel);
             egui::Panel::top("toolbar")
                 .frame(frame)
                 .show(ui, |ui| self.top(ui));
         }
-        if let Some(status) = self.pending {
+        if let Some(status) = self
+            .pending
+            .filter(|&status| status != jobs::UPDATING_WORKING_DIFF)
+        {
             egui::Panel::bottom("work-status").show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -189,6 +194,6 @@ impl RepoView {
         let diff_frame = self.pane_frame(ui, Pane::Diff, egui::Frame::central_panel);
         egui::CentralPanel::default()
             .frame(diff_frame)
-            .show(ui, |ui| self.diff_panel(ui));
+            .show(ui, |ui| self.diff_panel(ui, colour_syntax));
     }
 }

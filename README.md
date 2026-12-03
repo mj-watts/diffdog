@@ -1,6 +1,6 @@
 # Diffdog
 
-Diffdog is a read-only macOS app for inspecting local Git changes. Open a repository to see uncommitted files or pick a commit to inspect its changes side by side. No account or network connection is needed.
+Diffdog is a read-only macOS app for inspecting local Git changes. Open a repository to see uncommitted files or pick a commit to inspect its changes side by side. Browsing diffs requires no account or network connection.
 
 - Open multiple repositories with **+**, **Open Repository…**, or **⌘O**. Double-click unused space in the tab bar to create a tab and open the repository picker. Press **⌘T** for an empty tab without the picker. Use **⌘1–⌘9** to jump to a tab, **Control–Tab** or **Control–Shift–Tab** to cycle, and **⌘W** or **×** to close. Hover over a tab for its full path. The orange number counts uncommitted files, including in background tabs. When Diffdog reopens, it restores the tab order, active tab, and each tab’s selected commit and file.
 - Start at the current checkout, or select a local branch or tag. Diffdog checks for local changes in the background every few seconds while the window is focused and checks again when you return to it. **Refresh** is still available; neither check fetches from a remote. Merge commits let you switch between parents, and changed files appear in a directory tree with color-coded Git status badges.
@@ -8,11 +8,17 @@ Diffdog is a read-only macOS app for inspecting local Git changes. Open a reposi
 - [Difftastic](https://difftastic.wilfred.me.uk/) aligns source and identifies syntax changes. Diffdog colors only the changed text, without a background fill. The gutters show real line numbers, with red for changes on the before side and green for changes on the after side. A muted dot marks an alignment gap when there is no corresponding line. **Previous** and **Next** jump between changes; **Full file** expands unchanged context.
 - History shows counts of modified, added, and deleted files under **Working tree** and each commit. Untracked files count as added, and renames count as modified. Merge commit counts compare with the first parent.
 - Select a commit to see its full message and metadata above the changed-file tree. The details and file tree scroll together.
-- Right-click a changed file and choose **Open Full File** to see both complete text revisions in a separate window. The full-file view uses syntax coloring and faint change backgrounds without changing the main diff’s colors.
+- Enable **Colour syntax** in the readable diff to show syntax colors and very faint red and green change backgrounds. Diffdog remembers this setting. Use **Full file** to show both complete revisions in the same pane.
 - Navigate with the keyboard once a repository is open. **↑/↓** move between **Open Repository…**, the branch/tag picker, **Working tree**, and commits. **→** moves to **Changed files** and then the diff, and **←** moves back. In the diff, **↑/↓** jump to the previous or next change. **Space** or **Return** activates the highlighted item. **Previous** and **Next** are disabled when there is no change in that direction.
 - **No syntax changes detected** means the structural comparison reported none, not that the change is necessarily behavior-preserving. Files remain in the list, and **Git patch** shows the line-oriented patch. Unsupported syntax and parser fallbacks are labeled; binary and non-regular entries go to Git patch details.
 
-Local AI explanations are planned for a later release.
+## Summarize a change with Claude
+
+Install [Claude Code](https://code.claude.com/docs/en/quickstart) and run `claude auth login` in Terminal to sign in with a Claude subscription (Pro, Max, Team, or Enterprise). Diffdog looks for `claude` on `PATH` and in common install locations, including `~/.local/bin`. It uses your existing sign-in, not an API key.
+
+In the diff pane, choose **Summarize change…**, review the patch, then choose **Send to Claude**. Only the previewed patch is submitted to Anthropic; it can include filenames and nearby unchanged lines. Nothing is sent automatically. Diffdog runs Claude Code outside the repository, with model tools disabled and session saving turned off. The summary appears above the diff and stays available in that repository tab while Diffdog is open. If the working comparison changes, Diffdog keeps the old summary and marks it as potentially out of date. Use **Regenerate summary…** to review and send the new patch. Summaries aren't written to disk.
+
+This version summarizes one file at a time, including the selected staged or unstaged comparison. Binary patches and patches larger than 48 KiB aren't supported.
 
 ## Build the Apple Silicon app
 

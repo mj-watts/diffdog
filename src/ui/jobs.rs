@@ -9,6 +9,7 @@ use eframe::egui;
 
 pub(super) const REFRESHING: &str = "Refreshing repository…";
 pub(super) const LOADING_HISTORY: &str = "Loading history…";
+pub(super) const UPDATING_WORKING_DIFF: &str = "Updating working diff…";
 
 pub(super) enum Loaded {
     Repository(Repo, bool, Vec<Ref>, usize, Vec<Commit>, bool),
@@ -16,7 +17,7 @@ pub(super) enum Loaded {
     History(Vec<Commit>, bool),
     Files(Vec<File>),
     Change(View),
-    WorkingChange(WorkingBytes, View),
+    WorkingChange(WorkingBytes, View, Option<Result<String>>),
     Patch(Result<String>),
 }
 
@@ -96,15 +97,18 @@ impl RepoView {
                 }
                 Ok(Loaded::Files(files)) => self.load_commit_files(ctx, files),
                 Ok(Loaded::Change(view)) => self.view = Some(view),
-                Ok(Loaded::WorkingChange(bytes, view)) => {
+                Ok(Loaded::WorkingChange(bytes, view, patch)) => {
                     if matches!(view, View::Raw { .. }) {
                         self.show_raw = false;
                     }
                     self.working_bytes = Some(bytes);
                     self.view = Some(view);
-                    if self.show_raw {
-                        self.request_patch(ctx);
-                    }
+                    self.raw = patch;
+                    self.summary.clear_selection();
+                    self.layout = None;
+                    self.syntax = Default::default();
+                    self.jump = None;
+                    self.active_change = None;
                 }
                 Ok(Loaded::Patch(patch)) => self.raw = Some(patch),
                 Err(error) => self.error = Some(format!("{error:#}")),

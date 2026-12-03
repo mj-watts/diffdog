@@ -8,6 +8,7 @@ impl App {
         let Some(session) = Session::read(storage) else {
             return;
         };
+        self.colour_syntax = session.colour_syntax;
         for saved in session.tabs {
             let mut tab = self.empty_tab();
             if let Some(directory) = saved.directory.map(PathBuf::from) {
@@ -35,6 +36,7 @@ impl App {
                 })
                 .collect(),
             active: self.active,
+            colour_syntax: self.colour_syntax,
         }
         .write(storage);
     }

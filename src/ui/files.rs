@@ -83,7 +83,6 @@ impl RepoView {
 
     fn show_file_tree(&mut self, ui: &mut Ui) {
         let mut selected = None;
-        let mut full_file = None;
         let mut toggle = None;
         let rows: Vec<_> = visible_rows(&self.file_rows, &self.collapsed_dirs).collect();
         let reveal = if std::mem::take(&mut self.reveal_selected_file) {
@@ -150,12 +149,6 @@ impl RepoView {
                                 self.keyboard = Some(Target::File(*index));
                                 selected = Some(*index);
                             }
-                            response.context_menu(|ui| {
-                                if ui.button("Open Full File").clicked() {
-                                    full_file = Some(*index);
-                                    ui.close();
-                                }
-                            });
                         });
                     }
                 }
@@ -175,9 +168,6 @@ impl RepoView {
             && (!self.show_working_tree || self.file != Some(index))
         {
             self.choose_file(ui.ctx(), index);
-        }
-        if let Some(index) = full_file {
-            self.open_full_file(ui.ctx(), index);
         }
     }
 }

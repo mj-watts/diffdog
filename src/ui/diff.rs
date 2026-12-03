@@ -1,7 +1,8 @@
 use super::{
     RepoView,
     code_layout::{CodeLayout, diff_color},
-    jobs::REFRESHING,
+    jobs::{REFRESHING, UPDATING_WORKING_DIFF},
+    minimap,
     shell::focus_ring,
     working_tree::working_side_label,
 };
@@ -12,6 +13,48 @@ use crate::{
 };
 use anyhow::Result;
 use eframe::egui::{self, Atom, RichText, ScrollArea, Ui, vec2};
+use std::{
+    ffi::OsString,
+    sync::{Arc, mpsc},
+};
+
+type SyntaxSpans = [Vec<Vec<crate::syntax::Span>>; 2];
+
+#[derive(Default)]
+pub(super) enum SyntaxCache {
+    #[default]
+    Empty,
+    Loading(mpsc::Receiver<SyntaxSpans>),
+    Ready(SyntaxSpans),
+}
+
+impl SyntaxCache {
+    fn start(&mut self, ctx: &egui::Context, paths: [OsString; 2], rows: Arc<[Row]>) {
+        let (sender, receiver) = mpsc::channel();
+        *self = Self::Loading(receiver);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let [old, new] = paths;
+            let _ = sender.send([
+                crate::syntax::highlight(&old, rows.iter().filter_map(|row| row.old.as_ref())),
+                crate::syntax::highlight(&new, rows.iter().filter_map(|row| row.new.as_ref())),
+            ]);
+            ctx.request_repaint();
+        });
+    }
+
+    fn poll(&mut self) -> bool {
+        let Self::Loading(receiver) = self else {
+            return false;
+        };
+        match receiver.try_recv() {
+            Ok(spans) => *self = Self::Ready(spans),
+            Err(mpsc::TryRecvError::Disconnected) => *self = Self::Ready(Default::default()),
+            Err(mpsc::TryRecvError::Empty) => return false,
+        }
+        true
+    }
+}
 
 impl RepoView {
     pub(super) fn jump_change(&mut self, direction: i32) {
@@ -27,7 +70,7 @@ impl RepoView {
         }
     }
 
-    pub(super) fn diff_panel(&mut self, ui: &mut Ui) {
+    pub(super) fn diff_panel(&mut self, ui: &mut Ui, colour_syntax: &mut bool) {
         if self.pending == Some(REFRESHING) {
             ui.disable();
         }
@@ -78,6 +121,9 @@ impl RepoView {
         if !forced_patch {
             let mut show_raw = self.show_raw;
             ui.horizontal(|ui| {
+                if self.pending == Some(UPDATING_WORKING_DIFF) {
+                    ui.disable();
+                }
                 ui.selectable_value(&mut show_raw, false, "Readable diff");
                 ui.selectable_value(&mut show_raw, true, "Git patch");
             });
@@ -88,6 +134,9 @@ impl RepoView {
                 }
             }
         }
+        ui.add_enabled_ui(self.pending != Some(UPDATING_WORKING_DIFF), |ui| {
+            self.summary_panel(ui);
+        });
         ui.separator();
         let id = if self.show_working_tree {
             egui::IdSalt::new((
@@ -124,6 +173,7 @@ impl RepoView {
                     if change_button(ui, "Next", 1.0, has_next) {
                         navigation = 1;
                     }
+                    ui.checkbox(colour_syntax, "Colour syntax");
                     if ui.checkbox(&mut self.show_all, "Full file").changed() {
                         self.layout = None;
                     }
@@ -135,34 +185,52 @@ impl RepoView {
                         self.active_change = Some(index);
                     }
                 }
-                let width = (ui.available_width() - 14.0).max(120.0);
+                let empty_spans = SyntaxSpans::default();
+                let syntax = if *colour_syntax {
+                    if matches!(self.syntax, SyntaxCache::Empty) {
+                        let file = &self.files[index];
+                        let old = self.working_selection().map_or_else(
+                            || file.old_path.clone(),
+                            |selection| selection.file.old_path(selection.side).to_owned(),
+                        );
+                        self.syntax
+                            .start(ui.ctx(), [old, file.new_path.clone()], rows.clone());
+                    }
+                    if self.syntax.poll() {
+                        self.layout = None;
+                    }
+                    Some(match &self.syntax {
+                        SyntaxCache::Ready(spans) => spans,
+                        _ => &empty_spans,
+                    })
+                } else {
+                    None
+                };
+                let width = CodeLayout::available_width(ui);
                 let dark = ui.visuals().dark_mode;
                 if self
                     .layout
                     .as_ref()
-                    .is_none_or(|layout| layout.needs_rebuild(width, dark))
+                    .is_none_or(|layout| layout.needs_rebuild(width, dark, syntax.is_some()))
                 {
-                    self.layout = Some(CodeLayout::new(ui, rows, width, self.show_all));
+                    self.layout = Some(CodeLayout::build(ui, rows, width, self.show_all, syntax));
                 }
                 let layout = self.layout.as_ref().unwrap();
                 layout.paint_titles(ui);
-                let mut scroll = ScrollArea::vertical()
-                    .id_salt(("code-view", id))
-                    .auto_shrink([false, false]);
-                if let Some(jump) = self.jump.take()
-                    && let Some(y) = layout.row_y(jump)
-                {
-                    // Clamp here: egui only clamps after painting, so an offset past the
-                    // end would show one frame of misplaced content before snapping back.
-                    scroll = scroll.vertical_scroll_offset(jump_offset(
-                        y,
-                        layout.height(),
-                        ui.available_height(),
-                    ));
-                }
-                scroll.show_viewport(ui, |ui, viewport| {
-                    layout.paint(ui, viewport, self.active_change)
-                });
+                let offset = self
+                    .jump
+                    .take()
+                    .and_then(|jump| layout.row_y(jump))
+                    .map(|y| {
+                        // egui clamps after painting, so clamp before showing the scroll area.
+                        jump_offset(y, layout.height(), ui.available_height())
+                    });
+                layout.show(
+                    ui,
+                    ui.make_persistent_id(("code-view", id)),
+                    offset,
+                    self.active_change,
+                );
             }
         }
     }
@@ -222,23 +290,39 @@ fn show_patch(ui: &mut Ui, id: egui::IdSalt, patch: &Result<String>) {
     }
     let lines = patch.lines().collect::<Vec<_>>();
     let dark = ui.visuals().dark_mode;
-    ScrollArea::both()
-        .id_salt(("raw-patch", id))
-        .auto_shrink([false, false])
-        .show_rows(ui, 17.0, lines.len(), |ui, range| {
+    let id = ui.make_persistent_id(("raw-patch", id));
+    let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+    let stride = row_height + ui.spacing().item_spacing.y;
+    let mut changes = minimap::Changes::default();
+    for (index, line) in lines.iter().enumerate() {
+        if let Some(before) = patch_change(line) {
+            changes.add(before, index as f32 * stride..(index + 1) as f32 * stride);
+        }
+    }
+    let scroll = ScrollArea::both().id_salt(id).auto_shrink([false, false]);
+    minimap::show(ui, id, &changes, scroll, None, |scroll, ui| {
+        scroll.show_rows(ui, row_height, lines.len(), |ui, range| {
             for line in &lines[range] {
                 let mut text = RichText::new(*line).monospace();
-                if line.starts_with(['+', '-'])
-                    && !line.starts_with("+++ ")
-                    && !line.starts_with("--- ")
-                {
-                    text = text.color(diff_color(line.starts_with('-'), dark));
+                if let Some(before) = patch_change(line) {
+                    text = text.color(diff_color(before, dark));
                 } else if line.starts_with("@@") {
                     text = text.strong();
                 }
                 ui.add(egui::Label::new(text).extend());
             }
-        });
+        })
+    });
+}
+
+fn patch_change(line: &str) -> Option<bool> {
+    if line.starts_with('-') && !line.starts_with("--- ") {
+        Some(true)
+    } else if line.starts_with('+') && !line.starts_with("+++ ") {
+        Some(false)
+    } else {
+        None
+    }
 }
 
 fn next_change(rows: &[Row], current: Option<usize>, direction: i32) -> Option<usize> {

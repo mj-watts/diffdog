@@ -1,9 +1,10 @@
 mod text;
 
+use super::minimap;
 use crate::structural::{Line, Row};
-use eframe::egui::{self, Color32, FontId, Galley, Ui, pos2, vec2};
+use eframe::egui::{self, Color32, FontId, Galley, ScrollArea, Ui, pos2, vec2};
 use std::sync::Arc;
-use text::{code_job, full_code_job};
+use text::{code_job, syntax_job};
 
 const GUTTER: f32 = 43.0;
 const MIN_ROW: f32 = 21.0;
@@ -11,8 +12,10 @@ const MIN_ROW: f32 = 21.0;
 pub(super) struct CodeLayout {
     width: f32,
     dark: bool,
+    shade_changes: bool,
     lines: Vec<DisplayRow>,
     height: f32,
+    changes: minimap::Changes,
 }
 struct DisplayRow {
     index: Option<usize>,
@@ -29,8 +32,8 @@ struct Cell {
 }
 
 impl CodeLayout {
-    pub(super) fn new(ui: &Ui, rows: &[Row], width: f32, full: bool) -> Self {
-        Self::build(ui, rows, width, full, None)
+    pub(super) fn available_width(ui: &Ui) -> f32 {
+        (ui.available_width() - minimap::RESERVED_WIDTH).max(120.0)
     }
 
     pub(super) fn build(
@@ -42,9 +45,13 @@ impl CodeLayout {
     ) -> Self {
         let mut lines = Vec::new();
         let mut height = 0.0;
+        let mut changes = minimap::Changes::default();
         let mut gap = 0;
         let code_width = (width / 2.0 - GUTTER - 8.0).max(16.0);
         let dark = ui.visuals().dark_mode;
+        let shade_changes = syntax.is_some();
+        // Unpaired rows in an aligned diff can be blank and have no token spans.
+        let highlight_unpaired = shade_changes && rows.iter().any(Row::changed);
         let flush_gap = |lines: &mut Vec<_>, height: &mut f32, gap: &mut usize| {
             if *gap > 0 {
                 lines.push(DisplayRow {
@@ -69,6 +76,7 @@ impl CodeLayout {
                 continue;
             }
             flush_gap(&mut lines, &mut height, &mut gap);
+            let paired = row.old.is_some() && row.new.is_some();
             let cell = |line: &Line, before: bool| {
                 let normal = ui.visuals().text_color();
                 let changed = diff_color(before, dark);
@@ -76,13 +84,18 @@ impl CodeLayout {
                     let spans = syntax[usize::from(!before)]
                         .get(line.number - 1)
                         .map_or(&[][..], Vec::as_slice);
-                    full_code_job(line, code_width, normal, spans, before, dark)
+                    let inline_tint = if paired {
+                        changed.gamma_multiply(0.02)
+                    } else {
+                        Color32::TRANSPARENT
+                    };
+                    syntax_job(line, code_width, normal, spans, dark, inline_tint)
                 } else {
                     code_job(line, code_width, normal, changed)
                 };
                 Cell {
                     number: line.number,
-                    changed: !line.changes.is_empty(),
+                    changed: !line.changes.is_empty() || (!paired && highlight_unpaired),
                     galley: ui.painter().layout_job(job),
                 }
             };
@@ -93,6 +106,11 @@ impl CodeLayout {
                 .chain(new.iter())
                 .map(|cell| cell.galley.size().y + 4.0)
                 .fold(MIN_ROW, f32::max);
+            for (before, cell) in [(true, &old), (false, &new)] {
+                if cell.as_ref().is_some_and(|cell| cell.changed) {
+                    changes.add(before, height..height + row_height);
+                }
+            }
             lines.push(DisplayRow {
                 index: Some(i),
                 y: height,
@@ -107,13 +125,17 @@ impl CodeLayout {
         Self {
             width,
             dark,
+            shade_changes,
             lines,
             height,
+            changes,
         }
     }
 
-    pub(super) fn needs_rebuild(&self, width: f32, dark: bool) -> bool {
-        (self.width - width).abs() >= 0.5 || self.dark != dark
+    pub(super) fn needs_rebuild(&self, width: f32, dark: bool, shade_changes: bool) -> bool {
+        (self.width - width).abs() >= 0.5
+            || self.dark != dark
+            || self.shade_changes != shade_changes
     }
 
     pub(super) fn row_y(&self, index: usize) -> Option<f32> {
@@ -148,18 +170,57 @@ impl CodeLayout {
         }
     }
 
-    pub(super) fn paint(&self, ui: &mut Ui, viewport: egui::Rect, active: Option<usize>) {
+    pub(super) fn show(
+        &self,
+        ui: &mut Ui,
+        id: egui::Id,
+        offset: Option<f32>,
+        active: Option<usize>,
+    ) {
+        let scroll = ScrollArea::vertical()
+            .id_salt(id)
+            .auto_shrink([false, false])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        minimap::show(ui, id, &self.changes, scroll, offset, |scroll, ui| {
+            scroll.show_viewport(ui, |ui, viewport| self.paint(ui, viewport, active))
+        });
+    }
+
+    fn paint(&self, ui: &mut Ui, viewport: egui::Rect, active: Option<usize>) {
         let (rect, _) = ui.allocate_exact_size(vec2(self.width, self.height), egui::Sense::hover());
         let colors = ui.visuals();
         let painter = ui.painter_at(rect);
         let start = self
             .lines
             .partition_point(|line| line.y + line.height < viewport.min.y);
+        let end = start + self.lines[start..].partition_point(|line| line.y <= viewport.max.y);
+        let visible = &self.lines[start..end];
         let [left, middle] = self.pane_origins(rect.left());
-        for row in &self.lines[start..] {
-            if row.y > viewport.max.y {
-                break;
+        if self.shade_changes {
+            for (x, before) in [(left, true), (middle, false)] {
+                let changed = |row: &DisplayRow| {
+                    let cell = if before { &row.old } else { &row.new };
+                    cell.as_ref().is_some_and(|cell| cell.changed)
+                };
+                let tint = diff_color(before, self.dark).gamma_multiply(0.035);
+                // A single tint per run covers row padding and wrapped lines
+                // without seams, while leaving the gutter and other pane alone.
+                for run in visible.chunk_by(|a, b| changed(a) == changed(b)) {
+                    if changed(&run[0]) {
+                        let last = &run[run.len() - 1];
+                        painter.rect_filled(
+                            egui::Rect::from_min_max(
+                                pos2(x + GUTTER, rect.top() + run[0].y),
+                                pos2(x + self.width / 2.0, rect.top() + (last.y + last.height)),
+                            ),
+                            0.0,
+                            tint,
+                        );
+                    }
+                }
             }
+        }
+        for row in visible {
             let y = rect.top() + row.y;
             let top = pos2(rect.left(), y);
             let row_rect = egui::Rect::from_min_size(top, vec2(self.width, row.height));

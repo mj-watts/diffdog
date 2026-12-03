@@ -1,18 +1,16 @@
-use super::diff_color;
 use crate::structural::Line;
 use eframe::egui::{self, Color32, FontId, TextFormat, text::LayoutJob};
 
-pub(super) fn full_code_job(
+pub(super) fn syntax_job(
     line: &Line,
     width: f32,
     normal: Color32,
     syntax: &[crate::syntax::Span],
-    before: bool,
     dark: bool,
+    inline_tint: Color32,
 ) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
-    let tint = diff_color(before, dark).gamma_multiply(0.13);
     let mut boundaries = vec![0, line.text.len()];
     boundaries.extend(
         syntax
@@ -46,8 +44,9 @@ pub(super) fn full_code_job(
                     color
                 }
             });
-        let background = if line.changes.get(change).is_some_and(|span| span.0 <= start) {
-            tint
+        let changed_span = line.changes.get(change).is_some_and(|span| span.0 <= start);
+        let background = if changed_span {
+            inline_tint
         } else {
             Color32::TRANSPARENT
         };
@@ -110,6 +109,7 @@ fn display_code(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::code_layout::diff_color;
 
     #[test]
     fn only_changed_spans_get_diff_foreground_colors() {
@@ -149,7 +149,7 @@ mod tests {
     }
 
     #[test]
-    fn full_file_tints_only_changes_without_overriding_syntax_colors() {
+    fn ordinary_syntax_mode_tints_only_changes_without_overriding_syntax_colors() {
         let line = Line {
             number: 1,
             text: "café".into(),
@@ -161,24 +161,21 @@ mod tests {
             light: [90, 38, 110],
         };
         for before in [true, false] {
-            let job = full_code_job(
+            let inline_tint = diff_color(before, true).gamma_multiply(0.02);
+            let job = syntax_job(
                 &line,
                 400.0,
                 Color32::GRAY,
                 std::slice::from_ref(&token),
-                before,
                 true,
+                inline_tint,
             );
             assert_eq!(job.sections.len(), 2);
             let (unchanged, changed) = (&job.sections[0].format, &job.sections[1].format);
             assert_eq!(unchanged.color, changed.color);
             assert_ne!(changed.color, Color32::GRAY);
             assert_eq!(unchanged.background, Color32::TRANSPARENT);
-            assert_eq!(
-                changed.background,
-                diff_color(before, true).gamma_multiply(0.13)
-            );
-            assert!((1..50).contains(&changed.background.a()));
+            assert_eq!(changed.background, inline_tint);
         }
     }
 }
