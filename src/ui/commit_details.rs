@@ -5,8 +5,9 @@ pub(super) fn show_commit_details(
     ui: &mut Ui,
     commit: &Commit,
     mut parent: usize,
-) -> (egui::Response, usize) {
-    let title = ui.add(
+    min_files_height: f32,
+) -> usize {
+    ui.add(
         egui::Label::new(RichText::new(&commit.subject).heading())
             .wrap()
             .selectable(true),
@@ -32,11 +33,74 @@ pub(super) fn show_commit_details(
     }
     show_metadata(ui, commit);
     let description = reflow_description(&commit.body);
-    if !description.is_empty() {
-        ui.add_space(3.0);
-        ui.add(egui::Label::new(description).wrap().selectable(true));
+    if description.is_empty() {
+        ui.separator();
+    } else {
+        show_description(ui, &commit.id, &description, min_files_height);
     }
-    (title, parent)
+    parent
+}
+
+const DIVIDER_HEIGHT: f32 = 8.0;
+
+fn show_description(ui: &mut Ui, commit: &str, text: &str, min_files_height: f32) {
+    let height_id = ui.make_persistent_id(("commit-description-height", commit));
+    let galley = ui.painter().layout(
+        text.to_owned(),
+        egui::TextStyle::Body.resolve(ui.style()),
+        ui.visuals().text_color(),
+        ui.available_width(),
+    );
+    let natural_height = galley.size().y;
+    let max_height = natural_height.min(
+        (ui.available_height()
+            - min_files_height
+            - DIVIDER_HEIGHT
+            - ui.spacing().item_spacing.y * 2.0)
+            .max(0.0),
+    );
+    let height = ui
+        .data(|data| data.get_temp::<f32>(height_id))
+        .map_or(max_height, |height| height.clamp(0.0, max_height));
+    if height >= natural_height {
+        ui.add(egui::Label::new(galley).extend().selectable(true));
+    } else if height > 0.0 {
+        egui::ScrollArea::vertical()
+            .id_salt(("commit-description", commit))
+            .max_height(height)
+            .min_scrolled_height(0.0)
+            .auto_shrink([false, false])
+            .scroll_source(
+                egui::scroll_area::ScrollSource::SCROLL_BAR
+                    | egui::scroll_area::ScrollSource::MOUSE_WHEEL,
+            )
+            .show(ui, |ui| {
+                ui.add(egui::Label::new(text).wrap().selectable(true))
+            });
+    }
+    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), DIVIDER_HEIGHT));
+    let handle = ui
+        .interact(rect, height_id.with("divider"), egui::Sense::drag())
+        .on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical);
+    let visuals = ui.visuals();
+    let stroke = if handle.hovered() || handle.dragged() {
+        visuals.widgets.hovered.fg_stroke
+    } else {
+        visuals.widgets.noninteractive.bg_stroke
+    };
+    ui.painter().hline(rect.x_range(), rect.center().y, stroke);
+    let delta = handle.drag_delta().y;
+    if delta != 0.0 {
+        let next = (height + delta).clamp(0.0, max_height);
+        ui.data_mut(|data| {
+            if next < max_height {
+                data.insert_temp(height_id, next);
+            } else {
+                data.remove::<f32>(height_id);
+            }
+        });
+        ui.ctx().request_repaint();
+    }
 }
 
 fn reflow_description(body: &str) -> String {
@@ -92,6 +156,67 @@ mod tests {
     use crate::ui::test_support::collect_text;
 
     #[test]
+    fn divider_resizes_only_the_description_and_stops_at_its_full_height() {
+        let ctx = egui::Context::default();
+        let mut divider = egui::Rect::NOTHING;
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(260.0, 500.0),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.heading("Fixed title");
+                    let id = ui.make_persistent_id(("commit-description-height", "test"));
+                    show_description(ui, "test", &"Description text. ".repeat(18), 80.0);
+                    divider = ui.ctx().read_response(id.with("divider")).unwrap().rect;
+                    ui.label("File list");
+                },
+            );
+            output.textures_delta.clear();
+            let y = |needle| {
+                let mut texts = Vec::new();
+                for shape in &output.shapes {
+                    collect_text(&shape.shape, &mut texts);
+                }
+                texts
+                    .into_iter()
+                    .find(|t| t.galley.text() == needle)
+                    .unwrap()
+                    .pos
+                    .y
+            };
+            (divider, y("Fixed title"), y("File list"))
+        };
+        let (full, title, files) = frame(vec![]);
+        let start = full.center();
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(start), button(start, true)]);
+        let up = start - vec2(0.0, 45.0);
+        frame(vec![egui::Event::PointerMoved(up)]);
+        let (shrunk, fixed_title, moved_files) = frame(vec![]);
+        assert!(shrunk.center().y < full.center().y - 40.0);
+        assert_eq!(fixed_title, title);
+        assert!(moved_files < files - 40.0);
+        let down = start + vec2(0.0, 60.0);
+        frame(vec![egui::Event::PointerMoved(down)]);
+        let (restored, fixed_title, restored_files) = frame(vec![button(down, false)]);
+        assert_eq!(
+            (restored, fixed_title, restored_files),
+            (full, title, files)
+        );
+    }
+
+    #[test]
     fn commit_details_show_the_message_and_all_metadata_in_the_file_pane() {
         let commit = Commit {
             id: "abcd1234".repeat(5),
@@ -110,7 +235,7 @@ mod tests {
         let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
             let sidebar = ui.allocate_ui(vec2(220.0, 700.0), |ui| {
                 ui.set_width(220.0);
-                assert_eq!(show_commit_details(ui, &commit, 1).1, 1);
+                assert_eq!(show_commit_details(ui, &commit, 1, 60.0), 1);
                 ui.label("changed-file.txt");
             });
             size = sidebar.response.rect.size();
