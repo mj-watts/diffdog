@@ -15,6 +15,7 @@ impl RepoView {
             return;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Tab)) {
+            self.summary.cancel_auto_focus();
             self.keyboard = None;
             return;
         }
@@ -27,7 +28,33 @@ impl RepoView {
         let Some(target) = self.keyboard else {
             return;
         };
-        if !ctx.input_mut(navigation::activate) {
+        if matches!(target, Target::Files | Target::File(_) | Target::Diff)
+            && ctx.input(|i| i.events.iter().any(|event| matches!(event,
+                egui::Event::Key { key: egui::Key::Slash, modifiers, pressed: true, repeat: false, .. }
+                    if modifiers.is_none()
+            )))
+        {
+            self.summary.shortcut_requested = true;
+            ctx.input_mut(navigation::activate);
+            return;
+        }
+        if self.summary.send_has_focus(ctx) {
+            // A held Return must not submit when a newly prepared review gains focus.
+            ctx.input_mut(|i| {
+                i.events.retain(|event| {
+                    !matches!(
+                        event,
+                        egui::Event::Key {
+                            key: egui::Key::Enter | egui::Key::Space,
+                            repeat: true,
+                            ..
+                        }
+                    )
+                })
+            });
+            return;
+        }
+        if !ctx.input_mut(navigation::activate) || self.summary.awaiting_send_focus() {
             return;
         }
         self.activate(ctx, target);
@@ -54,14 +81,7 @@ impl RepoView {
                 files: &files,
                 current_file: self.file,
             };
-            let next = if target == Target::Diff
-                && direction == Direction::Left
-                && self.file.is_some_and(|index| !files.contains(&index))
-            {
-                Target::Files
-            } else {
-                routes.step(target, direction)
-            };
+            let next = routes.step(target, direction);
             if next != target {
                 // A row focused by an earlier mouse click would otherwise keep egui's
                 // pressed-looking frame, appearing as a second indicator behind the ring.
@@ -70,6 +90,7 @@ impl RepoView {
                         m.surrender_focus(id);
                     }
                 });
+                self.summary.cancel_auto_focus();
                 self.keyboard = Some(next);
                 self.reveal_focus = true;
             } else if target == Target::Diff {

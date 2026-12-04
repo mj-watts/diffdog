@@ -94,6 +94,7 @@ impl Routes<'_> {
             self.current_commit.map(Commit).unwrap_or(first_commit)
         };
         let first_file = self.files.first().copied().map(File).unwrap_or(Files);
+        let selected_file = self.current_file.filter(|index| self.files.contains(index));
         match (focus, direction) {
             (Commit(0), Up) if self.working_tree => WorkingTree,
             (Open, Down) | (WorkingTree, Up) | (Commit(0), Up) | (Files, Up) => Reference,
@@ -105,7 +106,7 @@ impl Routes<'_> {
             (Commit(_) | WorkingTree | Reference, Right)
                 if self.current_commit.is_some() || self.working_selected =>
             {
-                Files
+                selected_file.map(File).unwrap_or(first_file)
             }
             (Files | File(_), Left) => selected_commit,
             (Files, Down) => first_file,
@@ -126,7 +127,7 @@ impl Routes<'_> {
                 }
             }
             (Files | File(_), Right) if self.current_file.is_some() => Diff,
-            (Diff, Left) => self.current_file.map(File).unwrap_or(Files),
+            (Diff, Left) => selected_file.map(File).unwrap_or(first_file),
             _ => focus,
         }
     }
@@ -151,7 +152,7 @@ mod tests {
             (Reference, Down, Commit(0)),
             (Commit(0), Down, Commit(1)),
             (Commit(0), Up, Reference),
-            (Commit(1), Right, Files),
+            (Commit(1), Right, File(0)),
             (Files, Down, File(2)),
             (File(2), Down, File(0)),
             (File(2), Up, Reference),
@@ -164,6 +165,20 @@ mod tests {
         ] {
             assert_eq!(routes.step(from, arrow), to);
         }
+    }
+
+    #[test]
+    fn entering_the_file_pane_skips_a_hidden_selection() {
+        let routes = Routes {
+            commits: 1,
+            working_tree: false,
+            working_selected: false,
+            current_commit: Some(0),
+            files: &[2, 3],
+            current_file: Some(0),
+        };
+        assert_eq!(routes.step(Commit(0), Right), File(2));
+        assert_eq!(routes.step(Diff, Left), File(2));
     }
 
     #[test]

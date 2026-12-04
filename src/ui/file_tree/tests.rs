@@ -44,7 +44,7 @@ fn changed_files_group_by_directory_with_renames_under_the_destination() {
 }
 
 #[test]
-fn long_header_and_virtual_rows_share_a_scroll_area() {
+fn virtual_rows_reveal_selection_below_a_fixed_header() {
     let ctx = egui::Context::default();
     let mut visible = Vec::new();
     let mut frame = |reveal| {
@@ -58,10 +58,11 @@ fn long_header_and_virtual_rows_share_a_scroll_area() {
                 ..Default::default()
             },
             |ui| {
+                ui.heading("Fixed header");
+                ui.add_space(70.0);
                 egui::ScrollArea::vertical()
                     .id_salt("test-files")
                     .show(ui, |ui| {
-                        ui.add_space(350.0);
                         compact_rows(ui, |ui| {
                             show_visible_rows(ui, 1000, reveal, |ui, range| {
                                 for index in range {
@@ -77,7 +78,7 @@ fn long_header_and_virtual_rows_share_a_scroll_area() {
         .clear();
         visible.clone()
     };
-    assert!(frame(None).is_empty());
+    assert!(frame(None).contains(&0));
     frame(Some(500));
     let rows = (0..60)
         .find_map(|_| {

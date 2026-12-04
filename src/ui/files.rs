@@ -14,15 +14,6 @@ use eframe::egui::{self, Atom, AtomExt, RichText, ScrollArea, Ui, vec2};
 use std::path::Path;
 
 impl RepoView {
-    fn commit_header(&mut self, ui: &mut Ui) -> Option<egui::Response> {
-        let index = self.selected?;
-        let (title, parent) = show_commit_details(ui, &self.commits[index], self.parent);
-        if parent != self.parent {
-            self.choose_commit(ui.ctx(), index, parent);
-        }
-        Some(title)
-    }
-
     pub(super) fn files_panel(&mut self, ui: &mut Ui) {
         if self.pending == Some(REFRESHING) {
             ui.disable();
@@ -34,31 +25,32 @@ impl RepoView {
                     .map(|commit| commit.id.clone())
             })
             .flatten();
-        ScrollArea::vertical()
+        if self.show_working_tree {
+            ui.heading(RichText::new("Working tree").color(change_accent(ui.visuals().dark_mode)));
+            ui.weak(&self.refs[0].name);
+            ui.separator();
+        } else if let Some(index) = self.selected {
+            let parent =
+                show_commit_details(ui, &self.commits[index], self.parent, FILE_ROW_HEIGHT * 4.0);
+            if parent != self.parent {
+                self.choose_commit(ui.ctx(), index, parent);
+            }
+        }
+        let list = ScrollArea::vertical()
             .id_salt(("file-pane", commit))
             .auto_shrink([false, false])
             .show(ui, |ui| self.show_files_content(ui));
+        if self.keyboard == Some(Target::Files) {
+            ui.painter().rect_stroke(
+                list.inner_rect,
+                4.0,
+                egui::Stroke::new(1.2, ui.visuals().selection.bg_fill),
+                egui::StrokeKind::Inside,
+            );
+        }
     }
 
     fn show_files_content(&mut self, ui: &mut Ui) {
-        let title = if self.show_working_tree {
-            let title = ui.heading(
-                RichText::new("Working tree").color(change_accent(ui.visuals().dark_mode)),
-            );
-            ui.weak(&self.refs[0].name);
-            Some(title)
-        } else {
-            self.commit_header(ui)
-        };
-        if self.keyboard == Some(Target::Files)
-            && let Some(title) = title
-        {
-            focus_ring(ui, &title);
-            if std::mem::take(&mut self.reveal_focus) {
-                title.scroll_to_me(None);
-            }
-        }
-        ui.separator();
         if self.files.is_empty() {
             if self.show_working_tree {
                 match &self.working_files {
