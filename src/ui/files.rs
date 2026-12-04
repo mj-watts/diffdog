@@ -6,7 +6,7 @@ use super::{
         show_visible_rows, toggle_directory, tree_indent, visible_rows,
     },
     jobs::REFRESHING,
-    shell::{change_accent, focus_ring},
+    shell::{change_accent, focus_ring, reveal_tab_focus},
     working_tree::working_status,
 };
 use crate::navigation::Target;
@@ -38,6 +38,8 @@ impl RepoView {
         }
         let list = ScrollArea::vertical()
             .id_salt(("file-pane", commit))
+            // Update the virtual row range before the next Tab event.
+            .animated(false)
             .auto_shrink([false, false])
             .show(ui, |ui| self.show_files_content(ui));
         if self.keyboard == Some(Target::Files) {
@@ -77,12 +79,13 @@ impl RepoView {
         let mut selected = None;
         let mut toggle = None;
         let rows: Vec<_> = visible_rows(&self.file_rows, &self.collapsed_dirs).collect();
-        let reveal = if std::mem::take(&mut self.reveal_selected_file) {
-            self.file
-        } else if self.reveal_focus
+        let reveal_selected = std::mem::take(&mut self.reveal_selected_file);
+        let reveal = if self.reveal_focus
             && let Some(Target::File(index)) = self.keyboard
         {
             Some(index)
+        } else if reveal_selected {
+            self.file
         } else {
             None
         };
@@ -136,9 +139,17 @@ impl RepoView {
                                     .min_size(vec2(ui.available_width(), FILE_ROW_HEIGHT)),
                                 )
                                 .on_hover_text(tooltip);
-                            if self.keyboard == Some(Target::File(*index)) {
-                                focus_ring(ui, &response);
+                            reveal_tab_focus(&response);
+                            let keyboard_row = self.keyboard == Some(Target::File(*index));
+                            if keyboard_row
+                                && self.reveal_focus
+                                && ui.clip_rect().contains_rect(response.rect)
+                            {
+                                response.request_focus();
                                 self.reveal_focus = false;
+                            }
+                            if keyboard_row || response.has_focus() {
+                                focus_ring(ui, &response);
                             }
                             if response.clicked() {
                                 self.keyboard = Some(Target::File(*index));
@@ -163,6 +174,103 @@ impl RepoView {
             && (!self.show_working_tree || self.file != Some(index))
         {
             self.choose_file(ui.ctx(), index);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        git::{File, Repo},
+        ui::{file_tree::group_files, test_support::collect_text},
+    };
+
+    #[test]
+    fn tab_and_shift_tab_follow_file_rows_past_the_viewport_edge() {
+        let ctx = egui::Context::default();
+        let mut view = RepoView::with_engine(Err("unused".into()));
+        view.repo = Some(Repo(".".into()));
+        view.files = (0..40)
+            .map(|index| {
+                let path = format!("file-{index:02}.txt");
+                File {
+                    status: "M".into(),
+                    old_path: path.clone().into(),
+                    new_path: path.into(),
+                    old: None,
+                    new: None,
+                }
+            })
+            .collect();
+        view.file_rows = group_files(&view.files);
+        view.keyboard = Some(Target::File(0));
+        view.reveal_focus = true;
+
+        let mut frame = |tab: Option<egui::Modifiers>, expected: Option<usize>| {
+            let mut clip = egui::Rect::NOTHING;
+            let mut focused = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(220.0, 125.0),
+                    )),
+                    events: tab
+                        .into_iter()
+                        .map(|modifiers| egui::Event::Key {
+                            key: egui::Key::Tab,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+                |ui| {
+                    view.navigate(ui.ctx());
+                    view.files_panel(ui);
+                    clip = ui.max_rect();
+                    focused = ctx
+                        .memory(|m| m.focused())
+                        .and_then(|id| ctx.read_response(id));
+                },
+            );
+            output.textures_delta.clear();
+            if let Some(index) = expected {
+                let mut texts = Vec::new();
+                for shape in &output.shapes {
+                    collect_text(&shape.shape, &mut texts);
+                }
+                let name = format!("file-{index:02}.txt");
+                let text = texts
+                    .into_iter()
+                    .find(|text| text.galley.text() == name)
+                    .unwrap_or_else(|| panic!("{name} not rendered"));
+                let focused = focused.expect("file focus");
+                assert!(
+                    focused.rect.contains(text.pos),
+                    "wrong row focused for {name}: {:?}, text {:?}",
+                    focused.rect,
+                    text.pos
+                );
+                assert!(
+                    clip.expand(1.0).contains_rect(focused.rect),
+                    "{name} not visible: {:?}, {clip:?}",
+                    focused.rect
+                );
+            }
+        };
+        frame(None, Some(0));
+        for index in 1..24 {
+            frame(Some(egui::Modifiers::NONE), None);
+            frame(None, Some(index));
+        }
+        for index in (0..23).rev() {
+            frame(Some(egui::Modifiers::SHIFT), None);
+            frame(None, None); // egui applies reverse focus at the start of the next frame.
+            frame(None, Some(index));
         }
     }
 }
