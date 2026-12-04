@@ -2,7 +2,7 @@ use super::{
     RepoView,
     file_tree::file_status,
     jobs::{LOADING_HISTORY, REFRESHING},
-    shell::{change_accent, focus_ring},
+    shell::{change_accent, focus_ring, reveal_tab_focus},
 };
 use crate::{
     git::FileCounts,
@@ -82,6 +82,7 @@ impl RepoView {
                 "commit-list",
                 (self.reference != 0).then(|| &self.refs[self.reference].name),
             ))
+            .animated(false)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if self.has_working_tree {
@@ -108,6 +109,7 @@ impl RepoView {
                     if self.keyboard == Some(Target::WorkingTree) {
                         focus_ring(ui, &row);
                         if self.reveal_focus {
+                            row.request_focus();
                             row.scroll_to_me(None);
                             self.reveal_focus = false;
                         }
@@ -132,6 +134,7 @@ impl RepoView {
                     if self.keyboard == Some(Target::Commit(i)) {
                         focus_ring(ui, &response);
                         if self.reveal_focus {
+                            response.request_focus();
                             response.scroll_to_me(None);
                             self.reveal_focus = false;
                         }
@@ -171,6 +174,7 @@ fn history_row(
             subject,
             if counts.is_some() { 22.0 } else { 26.0 },
         );
+        reveal_tab_focus(&response);
         let counts_clicked = counts.is_some_and(|counts| {
             ui.add_space(1.0);
             let clicked = show_counts(ui, counts, counts_context);
@@ -239,6 +243,87 @@ fn show_counts(ui: &mut Ui, counts: FileCounts, context: &str) -> bool {
 mod tests {
     use super::*;
     use crate::ui::test_support::collect_text;
+
+    #[test]
+    fn tab_focus_scrolls_the_commit_list() {
+        use crate::git::{Commit, Ref, Repo};
+
+        let ctx = egui::Context::default();
+        let mut view = RepoView::with_engine(Err("unused".into()));
+        view.repo = Some(Repo(".".into()));
+        view.refs = vec![Ref {
+            name: "Current checkout".into(),
+            target: "a".repeat(40),
+        }];
+        view.commits = (0..20)
+            .map(|i| Commit {
+                id: format!("{i:040x}"),
+                parents: Vec::new(),
+                author: String::new(),
+                author_email: String::new(),
+                date: String::new(),
+                committer: String::new(),
+                committer_email: String::new(),
+                committed_date: String::new(),
+                subject: format!("Commit {i:02}"),
+                body: String::new(),
+                file_counts: None,
+            })
+            .collect();
+        view.keyboard = Some(Target::Commit(0));
+        view.reveal_focus = true;
+        let mut frame = |tab, index| {
+            let mut focus = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(200.0, 150.0),
+                    )),
+                    events: if tab {
+                        vec![egui::Event::Key {
+                            key: egui::Key::Tab,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        }]
+                    } else {
+                        Vec::new()
+                    },
+                    ..Default::default()
+                },
+                |ui| {
+                    view.navigate(ui.ctx());
+                    view.history_panel(ui);
+                    focus = ctx
+                        .memory(|memory| memory.focused())
+                        .and_then(|id| ctx.read_response(id));
+                },
+            );
+            output.textures_delta.clear();
+            if !tab {
+                let rect = focus.expect("commit focus").rect;
+                let mut texts = Vec::new();
+                for shape in &output.shapes {
+                    collect_text(&shape.shape, &mut texts);
+                }
+                assert!(
+                    rect.bottom() <= 150.0
+                        && texts
+                            .iter()
+                            .any(|text| text.galley.text() == format!("Commit {index:02}")
+                                && rect.contains(text.pos)),
+                    "focused commit {index} not in view"
+                );
+            }
+        };
+        frame(false, 0);
+        for i in 1..14 {
+            frame(true, i);
+            frame(false, i);
+        }
+    }
 
     #[test]
     fn working_tree_history_row_shows_counts_from_the_latest_snapshot() {

@@ -19,8 +19,8 @@ pub(super) fn compact_rows(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
     });
 }
 
-// The header and tree share one scroll area. Reserve the tree's full height but
-// only create widgets for the rows that intersect the scroll area's clip rect.
+// Reserve the full tree height, but only render visible rows and one extra
+// row at each edge so Tab and Shift+Tab can reach the next offscreen widget.
 pub(super) fn show_visible_rows(
     ui: &mut Ui,
     count: usize,
@@ -32,8 +32,12 @@ pub(super) fn show_visible_rows(
     let top = ui.next_widget_position().y;
     let clip = ui.clip_rect();
     let columns = ui.max_rect().x_range();
-    let first = (((clip.top() - top) / step).floor() as usize).min(count);
-    let end = (((clip.bottom() - top) / step).ceil() as usize).min(count);
+    let first = (((clip.top() - top) / step).floor() as usize)
+        .saturating_sub(1)
+        .min(count);
+    let end = (((clip.bottom() - top) / step).ceil() as usize)
+        .saturating_add(1)
+        .min(count);
     if let Some(index) = reveal {
         let y = top + index as f32 * step;
         if y < clip.top() || y + FILE_ROW_HEIGHT > clip.bottom() {
@@ -184,6 +188,7 @@ pub(super) fn show_directory_row(ui: &mut Ui, path: &Path, depth: usize, collaps
             format!("{action} {name}"),
         )
     });
+    super::shell::reveal_tab_focus(&row);
     if row.has_focus() {
         super::shell::focus_ring(ui, &row);
     }

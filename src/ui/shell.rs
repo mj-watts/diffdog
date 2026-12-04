@@ -126,6 +126,17 @@ fn focused_fill(base: Color32, primary: Color32, dark: bool) -> Color32 {
     base.lerp_to_gamma(primary, if dark { 0.07 } else { 0.05 })
 }
 
+pub(super) fn reveal_tab_focus(response: &egui::Response) {
+    if response.gained_focus()
+        && matches!(
+            response.focused_via(),
+            Some(egui::FocusDirection::Next | egui::FocusDirection::Previous)
+        )
+    {
+        response.scroll_to_me(None);
+    }
+}
+
 pub(super) fn focus_ring(ui: &Ui, response: &egui::Response) {
     ui.painter().rect_stroke(
         response.rect,
