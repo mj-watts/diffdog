@@ -10,7 +10,8 @@ Diffdog is a read-only macOS app for inspecting local Git changes. Open a reposi
 - Select a commit to see its full message and metadata above the changed-file tree. The details and file tree scroll together.
 - Enable **Colour syntax** in the readable diff to show syntax colors and very faint red and green change backgrounds. Diffdog remembers this setting. Use **Full file** to show both complete revisions in the same pane.
 - Navigate with the keyboard once a repository is open. **↑/↓** move between **Open Repository…**, the branch/tag picker, **Working tree**, and commits. **→** moves to **Changed files** and then the diff, and **←** moves back. In the diff, **↑/↓** jump to the previous or next change. **Space** or **Return** activates the highlighted item. **Previous** and **Next** are disabled when there is no change in that direction.
-- **No syntax changes detected** means the structural comparison reported none, not that the change is necessarily behavior-preserving. Files remain in the list, and **Git patch** shows the line-oriented patch. Unsupported syntax and parser fallbacks are labeled; binary and non-regular entries go to Git patch details.
+- Select a changed PNG, JPEG, GIF, WebP, BMP, TIFF, or ICO to preview its Before and After images side by side. Added or deleted files show only the revision that exists. Previews are static and limited to 8 MiB per file with a recognized extension and 4096 pixels per side. **Git patch** is still available.
+- **No syntax changes detected** means the structural comparison reported none, not that the change is necessarily behavior-preserving. Files remain in the list, and **Git patch** shows the line-oriented patch. Unsupported syntax and parser fallbacks are labeled; other binary files and non-regular entries go to Git patch details.
 
 ## Summarize a change with Claude
 

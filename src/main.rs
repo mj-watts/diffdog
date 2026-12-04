@@ -1,4 +1,5 @@
 mod git;
+mod image_preview;
 mod navigation;
 mod process;
 mod structural;

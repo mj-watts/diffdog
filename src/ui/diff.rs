@@ -8,6 +8,7 @@ use super::{
 };
 use crate::{
     git::WorkingSide,
+    image_preview::{Preview, Side},
     navigation::Target,
     structural::{Row, View},
 };
@@ -124,7 +125,12 @@ impl RepoView {
                 if self.pending == Some(UPDATING_WORKING_DIFF) {
                     ui.disable();
                 }
-                ui.selectable_value(&mut show_raw, false, "Readable diff");
+                let readable_label = if matches!(view, View::Images(_)) {
+                    "Image preview"
+                } else {
+                    "Readable diff"
+                };
+                ui.selectable_value(&mut show_raw, false, readable_label);
                 ui.selectable_value(&mut show_raw, true, "Git patch");
             });
             if show_raw != self.show_raw {
@@ -161,6 +167,7 @@ impl RepoView {
             View::Notice(message) => {
                 ui.label(message);
             }
+            View::Images(preview) => show_images(ui, id, preview),
             View::Rows { label, rows } => {
                 let mut navigation = 0i32;
                 let has_previous = next_change(rows, self.active_change, -1).is_some();
@@ -234,6 +241,51 @@ impl RepoView {
             }
         }
     }
+}
+
+fn show_images(ui: &mut Ui, id: egui::IdSalt, preview: &Preview) {
+    let height = (ui.available_height() - 64.0).max(96.0);
+    ScrollArea::vertical()
+        .id_salt(("image-preview", id))
+        .show(ui, |ui| {
+            ui.columns_const::<2, _>(|columns| {
+                for ((column, title), side) in
+                    columns.iter_mut().zip(["Before", "After"]).zip(&preview.0)
+                {
+                    column.vertical_centered(|ui| {
+                        ui.strong(title);
+                        match side {
+                            Side::Missing => {
+                                ui.weak("No file in this revision");
+                            }
+                            Side::Unavailable(reason) => {
+                                ui.weak("Image preview unavailable").on_hover_text(reason);
+                            }
+                            Side::Image { pixels, texture } => {
+                                let [width, height_px] = pixels.resolution();
+                                ui.weak(format!("{width} × {height_px} px"));
+                                if width.max(height_px) > ui.ctx().input(|i| i.max_texture_side) {
+                                    ui.weak("Image exceeds the display’s texture limit");
+                                    return;
+                                }
+                                let texture = texture.get_or_init(|| {
+                                    ui.ctx().load_texture(
+                                        title,
+                                        Arc::clone(pixels),
+                                        egui::TextureOptions::LINEAR,
+                                    )
+                                });
+                                let size = texture.resolution_vec2();
+                                let scale = (ui.available_width() / size.x)
+                                    .min(height / size.y)
+                                    .clamp(0.0, 2.0);
+                                ui.image((texture.id(), size * scale));
+                            }
+                        }
+                    });
+                }
+            });
+        });
 }
 
 fn jump_offset(row_y: f32, content_height: f32, viewport_height: f32) -> f32 {

@@ -2,7 +2,10 @@ mod file_counts;
 
 pub use file_counts::FileCounts;
 
-use crate::process::{run, run_diff};
+use crate::{
+    image_preview,
+    process::{run, run_diff},
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     ffi::{OsStr, OsString},
@@ -17,7 +20,15 @@ use std::{
 pub const PAGE_SIZE: usize = 150;
 const MAX_METADATA: usize = 16 * 1024 * 1024;
 const MAX_PATCH: usize = 2 * 1024 * 1024;
-pub const MAX_BLOB: usize = 512 * 1024;
+const MAX_BLOB: usize = 512 * 1024;
+
+pub fn blob_limit(old: &OsStr, new: &OsStr) -> usize {
+    if image_preview::supported_path(old) || image_preview::supported_path(new) {
+        8 * 1024 * 1024
+    } else {
+        MAX_BLOB
+    }
+}
 
 #[derive(Clone, Debug)]
 pub struct Repo(pub PathBuf);
@@ -263,6 +274,7 @@ impl Repo {
         } else {
             None
         };
+        let limit = blob_limit(file.old_path(side), &file.path);
         let read_blob = |entry: &Entry| -> Result<Arc<[u8]>> {
             // Recheck Git's entries every poll, but reuse immutable blob bytes.
             if let Some(previous) = previous {
@@ -272,16 +284,17 @@ impl Repo {
                 ] {
                     if old_entry.as_ref() == Some(entry)
                         && let Some(bytes) = bytes
+                        && bytes.len() <= limit
                     {
                         return Ok(Arc::clone(bytes));
                     }
                 }
             }
-            Ok(self.blob(Some(entry))?.into())
+            Ok(self.blob(entry, limit)?.into())
         };
         let before = before_entry.as_ref().map(read_blob).transpose()?;
         let after = if code != b'D' && side == WorkingSide::Unstaged {
-            Some(read_worktree_file(&self.0, Path::new(&file.path))?.into())
+            Some(read_worktree_file(&self.0, Path::new(&file.path), limit)?.into())
         } else {
             after_entry.as_ref().map(read_blob).transpose()?
         };
@@ -569,22 +582,16 @@ impl Repo {
         Ok(decode(&run(&mut command, MAX_PATCH)?))
     }
 
-    pub fn blob(&self, entry: Option<&Entry>) -> Result<Vec<u8>> {
-        let Some(entry) = entry else {
-            return Ok(Vec::new());
-        };
+    pub fn blob(&self, entry: &Entry, limit: usize) -> Result<Vec<u8>> {
         ensure!(
             entry.is_regular() && valid_id(&entry.oid),
             "Not a regular Git blob"
         );
-        run(
-            self.command().args(["cat-file", "blob", &entry.oid]),
-            MAX_BLOB,
-        )
+        run(self.command().args(["cat-file", "blob", &entry.oid]), limit)
     }
 }
 
-fn read_worktree_file(root: &Path, path: &Path) -> Result<Vec<u8>> {
+fn read_worktree_file(root: &Path, path: &Path, limit: usize) -> Result<Vec<u8>> {
     use rustix::fs::{Mode, OFlags, open, openat};
     let directory = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::DIRECTORY;
     let mut parent = open(root, directory, Mode::empty())?;
@@ -608,10 +615,10 @@ fn read_worktree_file(root: &Path, path: &Path) -> Result<Vec<u8>> {
             "Not a regular working-tree file"
         );
         let mut bytes = Vec::new();
-        file.take(MAX_BLOB as u64 + 1).read_to_end(&mut bytes)?;
+        file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
         ensure!(
-            bytes.len() <= MAX_BLOB,
-            "Working-tree file exceeds the viewer limit ({MAX_BLOB} bytes)"
+            bytes.len() <= limit,
+            "Working-tree file exceeds the viewer limit ({limit} bytes)"
         );
         return Ok(bytes);
     }
@@ -872,16 +879,90 @@ mod tests {
     }
 
     #[test]
+    fn image_previews_use_the_selected_git_revisions() -> Result<()> {
+        use crate::{
+            image_preview::Side,
+            structural::{self, View},
+        };
+        use image::{ExtendedColorType, ImageEncoder, codecs::ico::IcoEncoder};
+
+        let dir = tempfile::tempdir()?;
+        let repo = Repo(dir.path().to_owned());
+        git(&repo, &["init", "--initial-branch=base", "--template="])?;
+        let name = "icon.ICO";
+        let path = dir.path().join(name);
+        let write_icon = |width: u32| -> Result<()> {
+            let mut bytes = Vec::new();
+            IcoEncoder::new(&mut bytes).write_image(
+                &vec![255; width as usize * 4],
+                width,
+                1,
+                ExtendedColorType::Rgba8,
+            )?;
+            fs::write(&path, bytes)?;
+            Ok(())
+        };
+        let assert_widths = |view, expected| {
+            let View::Images(preview) = view else {
+                panic!("Expected image preview");
+            };
+            let widths = preview.0.map(|side| match side {
+                Side::Missing => None,
+                Side::Image { pixels, .. } => Some(pixels.resolution()[0]),
+                Side::Unavailable(reason) => panic!("{reason}"),
+            });
+            assert_eq!(widths, expected);
+        };
+        let engine = || Err("Image previews don't require Difftastic".into());
+
+        write_icon(2)?;
+        git(&repo, &["add", "--", name])?;
+        git(&repo, &["commit", "-m", "Add icon"])?;
+        let comparison = Comparison {
+            commit: repo.resolve("HEAD")?,
+            parent: None,
+        };
+        let file = &repo.files(&comparison)?[0];
+        assert_widths(
+            structural::view(engine(), &repo, &comparison, file),
+            [None, Some(2)],
+        );
+        assert!(repo.patch(&comparison, file)?.contains("Binary files"));
+
+        write_icon(3)?;
+        git(&repo, &["add", "--", name])?;
+        write_icon(4)?;
+        let working_view = |side| -> Result<View> {
+            let file = &repo.working_files()?[0];
+            let content = repo.working_content(file, side, None)?;
+            Ok(structural::working_view(
+                engine(),
+                &repo,
+                file,
+                side,
+                Ok(&content),
+            ))
+        };
+        assert_widths(working_view(WorkingSide::Staged)?, [Some(2), Some(3)]);
+        assert_widths(working_view(WorkingSide::Unstaged)?, [Some(3), Some(4)]);
+        fs::remove_file(&path)?;
+        assert_widths(working_view(WorkingSide::Unstaged)?, [Some(3), None]);
+        Ok(())
+    }
+
+    #[test]
     fn worktree_reads_stay_inside_the_repository_and_skip_nonregular_entries() -> Result<()> {
         let root = tempfile::tempdir()?;
         let outside = tempfile::tempdir()?;
         fs::write(outside.path().join("file"), "not in the repository")?;
         std::os::unix::fs::symlink(outside.path(), root.path().join("linked-directory"))?;
         std::os::unix::fs::symlink(outside.path().join("file"), root.path().join("linked-file"))?;
-        assert!(read_worktree_file(root.path(), Path::new("linked-directory/file")).is_err());
-        assert!(read_worktree_file(root.path(), Path::new("linked-file")).is_err());
-        assert!(read_worktree_file(root.path(), outside.path()).is_err());
-        assert!(read_worktree_file(root.path(), Path::new("..")).is_err());
+        assert!(
+            read_worktree_file(root.path(), Path::new("linked-directory/file"), MAX_BLOB).is_err()
+        );
+        assert!(read_worktree_file(root.path(), Path::new("linked-file"), MAX_BLOB).is_err());
+        assert!(read_worktree_file(root.path(), outside.path(), MAX_BLOB).is_err());
+        assert!(read_worktree_file(root.path(), Path::new(".."), MAX_BLOB).is_err());
         Ok(())
     }
 
@@ -955,7 +1036,10 @@ mod tests {
         let file = &repo.files(&rename)?[0];
         assert_eq!(file.status, "R100");
         assert!(repo.patch(&rename, file)?.contains("rename to moved.rs"));
-        assert_eq!(repo.blob(file.new.as_ref())?, after.as_bytes());
+        assert_eq!(
+            repo.blob(file.new.as_ref().unwrap(), MAX_BLOB)?,
+            after.as_bytes()
+        );
         let reflow = compare(&history[1]);
         assert_eq!(reflow.commit, edited);
         let file = &repo.files(&reflow)?[0];

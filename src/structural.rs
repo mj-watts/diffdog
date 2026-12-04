@@ -1,5 +1,6 @@
 use crate::{
-    git::{Comparison, File, Repo},
+    git::{Comparison, File, Repo, blob_limit},
+    image_preview::{self, Preview},
     process::run,
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -79,6 +80,7 @@ pub enum View {
         rows: Arc<[Row]>,
     },
     Notice(String),
+    Images(Preview),
     Raw {
         reason: String,
         patch: Result<String>,
@@ -171,16 +173,10 @@ pub fn working_view(
     let rendered = content
         .map_err(|error| anyhow::anyhow!("{error}"))
         .and_then(|content| {
-            let path = if content.after.is_some() {
-                &file.path
-            } else {
-                file.old_path(side)
-            };
             view_bytes(
                 engine,
-                path,
-                content.before.as_deref().unwrap_or_default(),
-                content.after.as_deref().unwrap_or_default(),
+                (file.old_path(side), content.before.as_deref()),
+                (&file.path, content.after.as_deref()),
             )
         });
     match rendered {
@@ -202,31 +198,44 @@ fn build_view(engine: Result<Engine, String>, repo: &Repo, file: &File) -> Resul
     );
     if let (Some(old), Some(new)) = (&file.old, &file.new)
         && old.oid == new.oid
+        && !image_preview::supported_path(&file.old_path)
+        && !image_preview::supported_path(&file.new_path)
     {
         return Ok(View::Notice(
             "No file content changes. Use the Git patch for path and file mode changes.".into(),
         ));
     }
-    let old = repo
-        .blob(file.old.as_ref())
-        .context("Before image unavailable for side-by-side diff")?;
-    let new = repo
-        .blob(file.new.as_ref())
-        .context("After image unavailable for side-by-side diff")?;
-    let display_path = if file.new.is_some() {
-        &file.new_path
-    } else {
-        &file.old_path
-    };
-    view_bytes(engine, display_path, &old, &new)
+    let limit = blob_limit(&file.old_path, &file.new_path);
+    let old = file
+        .old
+        .as_ref()
+        .map(|entry| repo.blob(entry, limit))
+        .transpose()
+        .context("Before revision unavailable for side-by-side diff")?;
+    let new = file
+        .new
+        .as_ref()
+        .map(|entry| repo.blob(entry, limit))
+        .transpose()
+        .context("After revision unavailable for side-by-side diff")?;
+    view_bytes(
+        engine,
+        (&file.old_path, old.as_deref()),
+        (&file.new_path, new.as_deref()),
+    )
 }
 
 fn view_bytes(
     engine: Result<Engine, String>,
-    path: &OsStr,
-    old: &[u8],
-    new: &[u8],
+    before: (&OsStr, Option<&[u8]>),
+    after: (&OsStr, Option<&[u8]>),
 ) -> Result<View> {
+    if let Some(preview) = image_preview::preview([before, after])? {
+        return Ok(View::Images(preview));
+    }
+    let path = if after.1.is_some() { after.0 } else { before.0 };
+    let old = before.1.unwrap_or_default();
+    let new = after.1.unwrap_or_default();
     if old == new {
         return Ok(View::Notice(
             "No file content changes. Use the Git patch for file details.".into(),

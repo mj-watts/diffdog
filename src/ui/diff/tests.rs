@@ -3,6 +3,52 @@ use crate::structural::Line;
 use eframe::egui::Color32;
 
 #[test]
+fn image_diff_uploads_each_side_once() {
+    let preview = Preview(std::array::from_fn(|_| Side::Image {
+        pixels: Arc::new(egui::ColorImage::filled([16, 16], Color32::RED)),
+        texture: Default::default(),
+    }));
+    let ctx = egui::Context::default();
+    let render = || {
+        ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(640.0, 480.0),
+                )),
+                ..Default::default()
+            },
+            |ui| show_images(ui, egui::IdSalt::new("test"), &preview),
+        )
+    };
+    let mut first = render();
+    let textures = preview.0.each_ref().map(|side| match side {
+        Side::Image { texture, .. } => texture.get().expect("rendered texture").id(),
+        _ => unreachable!(),
+    });
+    assert_ne!(textures[0], textures[1]);
+    let mut second = render();
+    for texture in textures {
+        assert!(
+            first
+                .textures_delta
+                .set
+                .iter()
+                .any(|(id, _)| *id == texture)
+        );
+        assert!(
+            !second
+                .textures_delta
+                .set
+                .iter()
+                .any(|(id, _)| *id == texture)
+        );
+    }
+    first.textures_delta.clear();
+    second.textures_delta.clear();
+}
+
+#[test]
 fn change_jumps_never_scroll_past_the_content() {
     assert_eq!(jump_offset(10.0, 2000.0, 500.0), 0.0);
     assert_eq!(jump_offset(800.0, 2000.0, 500.0), 766.0);
