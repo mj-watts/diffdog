@@ -6,6 +6,8 @@ use std::{
 };
 
 pub(super) const FILE_ROW_HEIGHT: f32 = 18.0;
+const DIRECTORY_ICON_WIDTH: f32 = 9.0;
+const INDENT_WIDTH_FRACTION: f32 = 0.33;
 
 pub(super) fn compact_rows(ui: &mut Ui, show: impl FnOnce(&mut Ui)) {
     ui.scope(|ui| {
@@ -59,6 +61,14 @@ pub(super) enum FileRow {
     File { index: usize, depth: usize },
 }
 
+impl FileRow {
+    pub(super) fn depth(&self) -> usize {
+        match self {
+            Self::Directory { depth, .. } | Self::File { depth, .. } => *depth,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Directory<'a> {
     files: Vec<(&'a Path, usize)>,
@@ -107,9 +117,7 @@ pub(super) fn visible_rows<'a>(
 ) -> impl Iterator<Item = &'a FileRow> {
     let mut hidden_below = None;
     rows.iter().filter(move |row| {
-        let depth = match row {
-            FileRow::Directory { depth, .. } | FileRow::File { depth, .. } => *depth,
-        };
+        let depth = row.depth();
         if hidden_below.is_some_and(|parent| depth > parent) {
             return false;
         }
@@ -137,8 +145,10 @@ pub(super) fn show_directory_row(ui: &mut Ui, path: &Path, depth: usize, collaps
             ui.set_min_height(FILE_ROW_HEIGHT);
             if depth != 0 {
                 ui.add_space(tree_indent(depth - 1, width));
-                let (icon, _) =
-                    ui.allocate_exact_size(vec2(9.0, FILE_ROW_HEIGHT), egui::Sense::hover());
+                let (icon, _) = ui.allocate_exact_size(
+                    vec2(DIRECTORY_ICON_WIDTH, FILE_ROW_HEIGHT),
+                    egui::Sense::hover(),
+                );
                 let c = icon.center();
                 let points = if collapsed {
                     [vec2(-1.5, -3.0), vec2(1.5, 0.0), vec2(-1.5, 3.0)]
@@ -182,9 +192,51 @@ pub(super) fn show_directory_row(ui: &mut Ui, path: &Path, depth: usize, collaps
         .clicked()
 }
 
+pub(super) fn paint_tree_guides(ui: &Ui, depth: usize, next_depth: usize) {
+    let origin = ui.next_widget_position();
+    let stroke = egui::Stroke::new(1.0, ui.visuals().text_color().gamma_multiply(0.14));
+    for segment in guide_segments(
+        depth,
+        next_depth,
+        ui.available_width(),
+        ui.spacing().item_spacing.y,
+    ) {
+        ui.painter()
+            .line_segment(segment.map(|offset| origin + offset), stroke);
+    }
+}
+
+fn guide_segments(
+    depth: usize,
+    next_depth: usize,
+    width: f32,
+    row_spacing: f32,
+) -> impl Iterator<Item = [egui::Vec2; 2]> {
+    // The synthetic root has no chevron. Skip capped levels so guides don't
+    // overlap each other or the chevrons of deeply nested directories.
+    let last_level = if next_depth > depth {
+        depth
+    } else {
+        depth.saturating_sub(1)
+    };
+    (1..=last_level)
+        .map(move |level| (level, tree_indent(level - 1, width)))
+        .take_while(move |&(_, indent)| indent < width * INDENT_WIDTH_FRACTION)
+        .map(move |(level, indent)| {
+            let x = indent + DIRECTORY_ICON_WIDTH / 2.0;
+            let top = if level == depth {
+                FILE_ROW_HEIGHT / 2.0 + 4.0
+            } else {
+                0.0
+            };
+            let bottom = FILE_ROW_HEIGHT + if next_depth > level { row_spacing } else { 0.0 };
+            [vec2(x, top), vec2(x, bottom)]
+        })
+}
+
 pub(super) fn tree_indent(depth: usize, width: f32) -> f32 {
     // Keep names visible even for deep paths in a narrow sidebar.
-    (depth as f32 * 12.0).min((width * 0.33).max(0.0))
+    (depth as f32 * 12.0).min((width * INDENT_WIDTH_FRACTION).max(0.0))
 }
 
 pub(super) fn file_status(status: &str, dark: bool) -> (&'static str, &'static str, Color32) {

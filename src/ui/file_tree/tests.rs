@@ -168,6 +168,29 @@ fn collapsing_a_directory_hides_only_its_descendants() {
 }
 
 #[test]
+fn guides_start_below_chevrons_and_end_at_subtree_boundaries() {
+    let guides = |depth, next| guide_segments(depth, next, 240.0, 1.0).collect::<Vec<_>>();
+    assert!(guides(0, 1).is_empty()); // Synthetic root.
+    assert!(guides(1, 1).is_empty()); // Collapsed folder, then sibling.
+    assert_eq!(guides(1, 2), [[vec2(4.5, 13.0), vec2(4.5, 19.0)]]);
+    assert_eq!(
+        guides(2, 3),
+        [
+            [vec2(4.5, 0.0), vec2(4.5, 19.0)],
+            [vec2(16.5, 13.0), vec2(16.5, 19.0)],
+        ]
+    );
+    assert_eq!(
+        guides(3, 2),
+        [
+            [vec2(4.5, 0.0), vec2(4.5, 19.0)],
+            [vec2(16.5, 0.0), vec2(16.5, 18.0)],
+        ]
+    );
+    assert_eq!(guide_segments(20, 20, 60.0, 1.0).count(), 2);
+}
+
+#[test]
 fn directory_labels_follow_indentation_not_text_width() {
     let mut left = 0.0;
     let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {

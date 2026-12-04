@@ -2,8 +2,8 @@ use super::{
     RepoView,
     commit_details::show_commit_details,
     file_tree::{
-        FILE_ROW_HEIGHT, FileRow, compact_rows, file_status, show_directory_row, show_visible_rows,
-        toggle_directory, tree_indent, visible_rows,
+        FILE_ROW_HEIGHT, FileRow, compact_rows, file_status, paint_tree_guides, show_directory_row,
+        show_visible_rows, toggle_directory, tree_indent, visible_rows,
     },
     jobs::REFRESHING,
     shell::{change_accent, focus_ring},
@@ -99,7 +99,10 @@ impl RepoView {
                 .position(|row| matches!(row, FileRow::File { index: i, .. } if *i == index))
         });
         show_visible_rows(ui, rows.len(), reveal, |ui, range| {
-            for row in &rows[range] {
+            for index in range {
+                let row = rows[index];
+                let next_depth = rows.get(index + 1).map_or(0, |row| row.depth());
+                paint_tree_guides(ui, row.depth(), next_depth);
                 match row {
                     FileRow::Directory { path, depth } => {
                         if show_directory_row(ui, path, *depth, self.collapsed_dirs.contains(path))
