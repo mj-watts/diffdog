@@ -22,6 +22,7 @@ pub(super) fn shortcut(
     if modifiers.matches_exact(Modifiers::COMMAND) {
         return match key {
             Key::O => Some(Action::Open),
+            Key::F => Some(Action::FindFiles),
             Key::T => Some(Action::NewTab),
             Key::W => Some(Action::Close(active)),
             _ => NUMBERS

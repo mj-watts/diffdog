@@ -1,22 +1,19 @@
-use super::{
-    RepoView,
-    file_tree::{FileRow, visible_rows},
-    history::reference_popup_id,
-    jobs::REFRESHING,
-};
+use super::{RepoView, file_tree::FileRow, history::reference_popup_id, jobs::REFRESHING};
 use crate::navigation::{self, Direction, Routes, Target};
 use eframe::egui;
 
 impl RepoView {
     pub(super) fn navigate(&mut self, ctx: &egui::Context) {
         let arrows = std::mem::take(&mut self.arrows);
-        if self.repo.is_none() || self.pending == Some(REFRESHING) || egui::Popup::is_any_open(ctx)
+        if self.repo.is_none()
+            || self.pending == Some(REFRESHING)
+            || egui::Popup::is_any_open(ctx)
+            || self.file_search.has_focus(ctx)
         {
             return;
         }
         if ctx.input(|i| i.key_pressed(egui::Key::Tab)) {
-            self.summary.cancel_auto_focus();
-            self.keyboard = None;
+            self.pause_pane_navigation();
             return;
         }
         if self.keyboard.is_none() {
@@ -28,7 +25,7 @@ impl RepoView {
         let Some(target) = self.keyboard else {
             return;
         };
-        if matches!(target, Target::Files | Target::File(_) | Target::Diff)
+        if !self.current.active && matches!(target, Target::Files | Target::File(_) | Target::Diff)
             && ctx.input(|i| i.events.iter().any(|event| matches!(event,
                 egui::Event::Key { key: egui::Key::Slash, modifiers, pressed: true, repeat: false, .. }
                     if modifiers.is_none()
@@ -60,8 +57,8 @@ impl RepoView {
         self.activate(ctx, target);
     }
 
-    fn visible_files(&self) -> impl Iterator<Item = usize> + '_ {
-        visible_rows(&self.file_rows, &self.collapsed_dirs).filter_map(|row| match row {
+    pub(super) fn visible_files(&self) -> impl Iterator<Item = usize> + '_ {
+        self.visible_file_rows().filter_map(|row| match row {
             FileRow::File { index, .. } if *index < self.files.len() => Some(*index),
             _ => None,
         })
@@ -78,6 +75,7 @@ impl RepoView {
                 working_tree: self.has_working_tree,
                 current_commit: self.selected.filter(|_| !self.show_working_tree),
                 working_selected: self.show_working_tree,
+                current_selected: self.current.active,
                 files: &files,
                 current_file: self.file,
             };
@@ -114,6 +112,7 @@ impl RepoView {
                 }
             }
             Target::Open => self.open_requested = true,
+            Target::Current => self.select_current_files(ctx),
             Target::WorkingTree if self.has_working_tree => self.select_working_tree(ctx),
             Target::Commit(i) if i < self.commits.len() => self.select_history_commit(ctx, i),
             Target::File(i)
@@ -145,7 +144,11 @@ impl RepoView {
     /// Take unmodified arrow keys before egui sees them. egui otherwise moves its own
     /// widget focus at the end of the frame, which trails behind Diffdog's ring.
     pub(super) fn intercept_arrows(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        if self.repo.is_none() || self.keyboard.is_none() || egui::Popup::is_any_open(ctx) {
+        if self.repo.is_none()
+            || self.keyboard.is_none()
+            || egui::Popup::is_any_open(ctx)
+            || self.file_search.has_focus(ctx)
+        {
             return;
         }
         let arrows = &mut self.arrows;
@@ -189,6 +192,7 @@ mod tests {
             subject: String::new(),
             body: String::new(),
             file_counts: None,
+            changed_paths: None,
         };
         let ctx = egui::Context::default();
         let mut app = RepoView::with_engine(Err("unused".into()));

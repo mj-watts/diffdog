@@ -17,6 +17,10 @@ pub struct Span {
 // Return spans indexed by source line (not by aligned row); a gap in the diff
 // must not interrupt the lexer state of either revision.
 pub fn highlight<'a>(path: &OsStr, lines: impl Iterator<Item = &'a Line>) -> Vec<Vec<Span>> {
+    highlight_source(path, lines.map(|line| line.text.as_str()))
+}
+
+pub fn highlight_source<'a>(path: &OsStr, lines: impl Iterator<Item = &'a str>) -> Vec<Vec<Span>> {
     let mut lines = lines.peekable();
     let Some(first) = lines.peek() else {
         return Vec::new();
@@ -31,7 +35,19 @@ pub fn highlight<'a>(path: &OsStr, lines: impl Iterator<Item = &'a Line>) -> Vec
                 .and_then(OsStr::to_str)
                 .and_then(|ext| SYNTAXES.find_syntax_by_extension(ext))
         })
-        .or_else(|| SYNTAXES.find_syntax_by_first_line(&first.text));
+        .or_else(|| SYNTAXES.find_syntax_by_first_line(first));
+    highlight_lines(grammar, lines)
+}
+
+pub fn highlight_fence(lang: &str, code: &str) -> Vec<Vec<Span>> {
+    let grammar = SYNTAXES.find_syntax_by_token(lang);
+    highlight_lines(grammar, code.lines())
+}
+
+fn highlight_lines<'a>(
+    grammar: Option<&syntect::parsing::SyntaxReference>,
+    lines: impl Iterator<Item = &'a str>,
+) -> Vec<Vec<Span>> {
     let Some(grammar) = grammar else {
         return Vec::new();
     };
@@ -45,11 +61,11 @@ pub fn highlight<'a>(path: &OsStr, lines: impl Iterator<Item = &'a Line>) -> Vec
     for line in lines {
         // Avoid applying regex grammars to very long, often generated lines.
         // Without lexer state for such a line, subsequent lines stay neutral.
-        if line.text.len() > 16_384 {
+        if line.len() > 16_384 {
             break;
         }
         source.clear();
-        source.push_str(&line.text);
+        source.push_str(line);
         source.push('\n');
         let Ok(tokens) = parser.parse_line(&source, &SYNTAXES) else {
             break;
@@ -59,7 +75,7 @@ pub fn highlight<'a>(path: &OsStr, lines: impl Iterator<Item = &'a Line>) -> Vec
         let mut spans = Vec::new();
         for ((dark, _, bytes), (light, _, other)) in dark_ranges.zip(light_ranges) {
             debug_assert_eq!(bytes, other);
-            let end = bytes.end.min(line.text.len());
+            let end = bytes.end.min(line.len());
             if bytes.start < end {
                 spans.push(Span {
                     bytes: bytes.start..end,

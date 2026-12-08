@@ -1,6 +1,6 @@
 use super::{
     RepoView,
-    file_tree::{FileRow, file_status, group_files},
+    file_tree::{FileRow, file_status},
     jobs::{LOADING_HISTORY, Loaded, UPDATING_WORKING_DIFF},
 };
 use crate::{
@@ -48,11 +48,12 @@ impl RepoView {
             return;
         }
         self.show_working_tree = true;
+        self.current.active = false;
         // Discard pending results for the previous commit's panes.
         self.serial += 1;
         self.pending = None;
         self.error = None;
-        self.files.clear();
+        self.set_files(Vec::new());
         self.clear_diff();
         self.next_check = None;
         let previous = self
@@ -134,14 +135,14 @@ impl RepoView {
         } else {
             None
         };
-        self.files = self
+        let files = self
             .working_files
             .as_ref()
             .and_then(|result| result.as_ref().ok())
             .map_or_else(Vec::new, |files| {
                 files.iter().map(WorkingFile::row).collect()
             });
-        self.file_rows = group_files(&self.files);
+        self.set_files(files);
         let kept = previous.as_ref().and_then(|old| {
             let files = self.working_files.as_ref()?.as_ref().ok()?;
             files

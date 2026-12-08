@@ -1,5 +1,6 @@
 mod code_layout;
 mod commit_details;
+mod current;
 mod diff;
 mod file_tree;
 mod files;
@@ -51,6 +52,7 @@ struct RepoView {
     reference: usize,
     has_working_tree: bool,
     show_working_tree: bool,
+    current: current::Current,
     working_files: Option<Result<Vec<WorkingFile>>>,
     working_counts: Option<FileCounts>,
     working_side: WorkingSide,
@@ -63,6 +65,7 @@ struct RepoView {
     parent: usize,
     files: Vec<File>,
     file_rows: Vec<FileRow>,
+    file_search: files::FileSearch,
     collapsed_dirs: HashSet<PathBuf>,
     remembered_files: HashMap<Comparison, OsString>,
     reveal_selected_file: bool,
@@ -102,6 +105,7 @@ impl RepoView {
             reference: 0,
             has_working_tree: false,
             show_working_tree: false,
+            current: Default::default(),
             working_files: None,
             working_counts: None,
             working_side: WorkingSide::Unstaged,
@@ -114,6 +118,7 @@ impl RepoView {
             parent: 0,
             files: Vec::new(),
             file_rows: Vec::new(),
+            file_search: Default::default(),
             collapsed_dirs: HashSet::new(),
             remembered_files: HashMap::new(),
             reveal_selected_file: false,
@@ -176,14 +181,6 @@ impl RepoView {
             .size_range(165.0..=380.0)
             .resizable(true)
             .show(ui, |ui| self.history_panel(ui));
-        if self.selected.is_none() && !self.show_working_tree {
-            egui::CentralPanel::default().show(ui, |ui| {
-                if self.pending.is_none() {
-                    ui.label("No commits in this history.");
-                }
-            });
-            return;
-        }
         let files_frame = self.pane_frame(ui, Pane::Files, egui::Frame::side_top_panel);
         egui::Panel::left("files")
             .frame(files_frame)
@@ -194,6 +191,16 @@ impl RepoView {
         let diff_frame = self.pane_frame(ui, Pane::Diff, egui::Frame::central_panel);
         egui::CentralPanel::default()
             .frame(diff_frame)
-            .show(ui, |ui| self.diff_panel(ui, colour_syntax));
+            .show(ui, |ui| {
+                if self.current.active {
+                    self.current_panel(ui);
+                } else if self.selected.is_none() && !self.show_working_tree {
+                    if self.pending.is_none() {
+                        ui.label("No commits in this history.");
+                    }
+                } else {
+                    self.diff_panel(ui, colour_syntax);
+                }
+            });
     }
 }

@@ -1,8 +1,4 @@
-use super::{
-    RepoView,
-    file_tree::{FileRow, group_files, visible_rows},
-    jobs::Loaded,
-};
+use super::{RepoView, file_tree::FileRow, jobs::Loaded};
 use crate::{
     git::{Comparison, File, Repo, WorkingFile, WorkingSide},
     structural,
@@ -14,7 +10,7 @@ impl RepoView {
     pub(super) fn choose_commit(&mut self, ctx: &egui::Context, index: usize, parent: usize) {
         self.selected = Some(index);
         self.parent = parent;
-        self.files.clear();
+        self.set_files(Vec::new());
         self.clear_diff();
         let Some((repo, comparison)) = self.comparison() else {
             return;
@@ -25,20 +21,20 @@ impl RepoView {
     }
 
     pub(super) fn load_commit_files(&mut self, ctx: &egui::Context, files: Vec<File>) {
-        self.file_rows = group_files(&files);
-        self.files = files;
+        self.set_files(files);
         let Some((repo, comparison)) = self.comparison() else {
             return;
         };
         if let Some(path) = self.remembered_files.get(&comparison)
             && let Some(index) = self.files.iter().position(|file| file.new_path == *path)
+            && self.file_matches_search(index)
         {
             self.expand_file_parents(index);
             self.open_commit_file(ctx, repo, comparison, index);
             self.reveal_selected_file = true;
             return;
         }
-        let first = visible_rows(&self.file_rows, &self.collapsed_dirs).find_map(|row| match row {
+        let first = self.visible_file_rows().find_map(|row| match row {
             FileRow::File { index, .. } => Some(*index),
             _ => None,
         });
@@ -54,6 +50,12 @@ impl RepoView {
     }
 
     pub(super) fn choose_file(&mut self, ctx: &egui::Context, index: usize) {
+        if self.current.active {
+            if self.file != Some(index) {
+                self.open_current_file(ctx, index);
+            }
+            return;
+        }
         if self.show_working_tree {
             let side = self
                 .working_file(index)
@@ -98,6 +100,7 @@ impl RepoView {
         self.view = None;
         self.raw = None;
         self.summary.clear_selection();
+        self.current.reset_preview();
         self.working_bytes = None;
         self.show_raw = false;
         self.show_all = false;
@@ -151,7 +154,8 @@ impl RepoView {
 
     pub(super) fn select_history_commit(&mut self, ctx: &egui::Context, index: usize) {
         let was_working = std::mem::take(&mut self.show_working_tree);
-        if was_working || self.selected != Some(index) {
+        let was_current = std::mem::take(&mut self.current.active);
+        if was_working || was_current || self.selected != Some(index) {
             let parent = if self.selected == Some(index) {
                 self.parent
             } else {

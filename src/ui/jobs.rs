@@ -1,4 +1,4 @@
-use super::{RepoView, working_tree::WorkingBytes};
+use super::{RepoView, current, working_tree::WorkingBytes};
 use crate::{
     git::{Commit, File, PAGE_SIZE, Ref, Repo},
     navigation::Target,
@@ -16,6 +16,9 @@ pub(super) enum Loaded {
     Refresh(Vec<Ref>, usize, Vec<Commit>, bool),
     History(Vec<Commit>, bool),
     Files(Vec<File>),
+    CurrentFiles(Vec<File>),
+    CurrentFile(Result<current::Preview>),
+    FileHistory(Result<Vec<Commit>>),
     Change(View),
     WorkingChange(WorkingBytes, View, Option<Result<String>>),
     Patch(Result<String>),
@@ -76,13 +79,20 @@ impl RepoView {
                     self.reference = reference;
                     self.commits = history;
                     self.more = more;
-                    if let Some(index) = keep {
+                    self.refresh_history_search();
+                    if self.current.active {
+                        self.selected = keep.or_else(|| (!self.commits.is_empty()).then_some(0));
+                        if keep.is_none() {
+                            self.parent = 0;
+                        }
+                        self.reload_current_files(ctx);
+                    } else if let Some(index) = keep {
                         self.selected = Some(index);
                     } else if self.show_working_tree {
                         self.selected = (!self.commits.is_empty()).then_some(0);
                     } else if self.commits.is_empty() {
                         self.selected = None;
-                        self.files.clear();
+                        self.set_files(Vec::new());
                         self.clear_diff();
                     } else {
                         self.choose_commit(ctx, 0, 0);
@@ -91,11 +101,15 @@ impl RepoView {
                 Ok(Loaded::History(history, append)) => {
                     self.more = history.len() == PAGE_SIZE;
                     self.commits.extend(history);
+                    self.refresh_history_search();
                     if !append && !self.commits.is_empty() {
                         self.choose_commit(ctx, 0, 0);
                     }
                 }
                 Ok(Loaded::Files(files)) => self.load_commit_files(ctx, files),
+                Ok(Loaded::CurrentFiles(files)) => self.load_current_files(ctx, files),
+                Ok(Loaded::CurrentFile(preview)) => self.current.preview = Some(preview),
+                Ok(Loaded::FileHistory(history)) => self.current.history = Some(history),
                 Ok(Loaded::Change(view)) => self.view = Some(view),
                 Ok(Loaded::WorkingChange(bytes, view, patch)) => {
                     if matches!(view, View::Raw { .. }) {

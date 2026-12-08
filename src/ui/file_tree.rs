@@ -1,4 +1,4 @@
-use crate::git::File;
+use crate::git::{File, search_path};
 use eframe::egui::{self, Color32, RichText, Ui, vec2};
 use std::{
     collections::{BTreeMap, HashSet},
@@ -79,10 +79,17 @@ struct Directory<'a> {
     children: BTreeMap<&'a std::ffi::OsStr, Directory<'a>>,
 }
 
-pub(super) fn group_files(files: &[File]) -> Vec<FileRow> {
+pub(super) fn group_files(files: &[File], search: &str) -> Vec<FileRow> {
     let mut root = Directory::default();
+    let search = search.trim().to_lowercase();
     for (index, file) in files.iter().enumerate() {
         let path = Path::new(&file.new_path);
+        if !search.is_empty()
+            && !search_path(&file.new_path).contains(&search)
+            && (file.old_path == file.new_path || !search_path(&file.old_path).contains(&search))
+        {
+            continue;
+        }
         let mut directory = &mut root;
         if let Some(parent) = path.parent() {
             for part in parent.components() {
@@ -92,7 +99,7 @@ pub(super) fn group_files(files: &[File]) -> Vec<FileRow> {
         directory.files.push((path, index));
     }
     let mut rows = Vec::new();
-    if !files.is_empty() {
+    if !root.files.is_empty() || !root.children.is_empty() {
         root.flatten(PathBuf::new(), 0, &mut rows);
     }
     rows
@@ -139,7 +146,12 @@ pub(super) fn toggle_directory(collapsed: &mut HashSet<PathBuf>, path: PathBuf) 
     }
 }
 
-pub(super) fn show_directory_row(ui: &mut Ui, path: &Path, depth: usize, collapsed: bool) -> bool {
+pub(super) fn show_directory_row(
+    ui: &mut Ui,
+    path: &Path,
+    depth: usize,
+    collapsed: Option<bool>,
+) -> bool {
     let name = path
         .file_name()
         .map_or_else(|| "Repository root".into(), |name| name.to_string_lossy());
@@ -154,7 +166,7 @@ pub(super) fn show_directory_row(ui: &mut Ui, path: &Path, depth: usize, collaps
                     egui::Sense::hover(),
                 );
                 let c = icon.center();
-                let points = if collapsed {
+                let points = if collapsed == Some(true) {
                     [vec2(-1.5, -3.0), vec2(1.5, 0.0), vec2(-1.5, 3.0)]
                 } else {
                     [vec2(-3.0, -1.5), vec2(0.0, 1.5), vec2(3.0, -1.5)]
@@ -172,9 +184,9 @@ pub(super) fn show_directory_row(ui: &mut Ui, path: &Path, depth: usize, collaps
             );
         })
         .response;
-    if depth == 0 {
+    let Some(collapsed) = collapsed.filter(|_| depth != 0) else {
         return false;
-    }
+    };
     let action = if collapsed { "Expand" } else { "Collapse" };
     let row = ui.interact(
         row.rect,

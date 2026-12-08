@@ -17,7 +17,7 @@ fn changed_files_group_by_directory_with_renames_under_the_destination() {
         file("test/fixtures/log.txt", "test/fixtures/log.txt"),
     ];
     assert_eq!(
-        group_files(&files),
+        group_files(&files, ""),
         [
             FileRow::Directory {
                 path: "".into(),
@@ -103,7 +103,7 @@ fn compact_directory_rows_toggle_on_click() {
             |ui| {
                 compact_rows(ui, |ui| {
                     let path = Path::new("src");
-                    clicked = show_directory_row(ui, path, 1, false);
+                    clicked = show_directory_row(ui, path, 1, Some(false));
                     rect = ui
                         .ctx()
                         .read_response(ui.make_persistent_id(("directory", path)))
@@ -198,10 +198,10 @@ fn directory_labels_follow_indentation_not_text_width() {
         ui.allocate_ui(vec2(240.0, 120.0), |ui| {
             ui.set_width(240.0);
             left = ui.next_widget_position().x;
-            show_directory_row(ui, Path::new(""), 0, false);
-            show_directory_row(ui, Path::new("src"), 1, false);
-            show_directory_row(ui, Path::new("long-directory-name"), 1, false);
-            show_directory_row(ui, Path::new("src/nested"), 2, false);
+            show_directory_row(ui, Path::new(""), 0, None);
+            show_directory_row(ui, Path::new("src"), 1, Some(false));
+            show_directory_row(ui, Path::new("long-directory-name"), 1, Some(false));
+            show_directory_row(ui, Path::new("src/nested"), 2, Some(false));
         });
     });
     output.textures_delta.clear();
