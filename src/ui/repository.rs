@@ -40,6 +40,8 @@ impl RepoView {
         self.refs.clear();
         self.has_working_tree = false;
         self.show_working_tree = false;
+        self.current = Default::default();
+        self.file_search = Default::default();
         self.working_files = None;
         self.working_counts = None;
         self.snapshot = None;
@@ -53,7 +55,7 @@ impl RepoView {
         self.reference = 0;
         self.more = false;
         self.selected = None;
-        self.files.clear();
+        self.set_files(Vec::new());
         self.summary = Default::default();
         self.clear_diff();
         self.work(ctx, "Opening repository…", move || {
@@ -232,9 +234,10 @@ impl RepoView {
         self.reference = reference;
         if !append {
             self.show_working_tree = false;
+            self.current.active = false;
             self.commits.clear();
             self.selected = None;
-            self.files.clear();
+            self.set_files(Vec::new());
             self.clear_diff();
         }
         self.work(ctx, LOADING_HISTORY, move || {

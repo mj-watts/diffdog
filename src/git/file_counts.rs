@@ -1,4 +1,7 @@
-use super::{Commit, Comparison, MAX_METADATA, NullRecords, Repo, WorkingFile, run, valid_id};
+use super::{
+    Commit, Comparison, MAX_METADATA, NullRecords, OsStr, OsStrExt, Repo, WorkingFile, run,
+    search_path, valid_id,
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::collections::HashMap;
 
@@ -38,37 +41,57 @@ impl FileCounts {
     }
 }
 
+#[derive(Default)]
+struct ChangedFiles {
+    counts: FileCounts,
+    paths: Vec<String>,
+}
+
 impl Repo {
-    pub(super) fn load_file_counts(&self, commits: &mut [Commit]) {
+    pub(super) fn load_file_details(&self, commits: &mut [Commit]) {
         let ids = commits
             .iter()
             .filter(|commit| !commit.parents.is_empty())
             .map(|commit| commit.id.as_str())
             .collect::<Vec<_>>();
-        let counts = self.batch_file_counts(&ids).unwrap_or_default();
+        let mut changes = self.batch_file_details(&ids).unwrap_or_else(|_| {
+            // One large change can exceed the output limit for a whole history page.
+            // Fall back to smaller batches so other commits still get path metadata.
+            ids.chunks(16)
+                .flat_map(|batch| self.batch_file_details(batch).unwrap_or_default())
+                .collect()
+        });
         for commit in commits {
-            commit.file_counts = if commit.parents.is_empty() {
+            let details = if commit.parents.is_empty() {
                 // The ordinary comparison distinguishes a true root from a shallow boundary.
                 let comparison = Comparison {
                     commit: commit.id.clone(),
                     parent: None,
                 };
                 self.files(&comparison).ok().map(|files| {
-                    let mut counts = FileCounts::default();
+                    let mut details = ChangedFiles::default();
                     for file in files {
                         if let Some(status) = file.status.bytes().next() {
-                            counts.count(status);
+                            details.counts.count(status);
                         }
+                        if file.old_path != file.new_path {
+                            details.paths.push(search_path(&file.old_path));
+                        }
+                        details.paths.push(search_path(&file.new_path));
                     }
-                    counts
+                    details
                 })
             } else {
-                counts.get(&commit.id).copied()
+                changes.remove(&commit.id)
             };
+            if let Some(details) = details {
+                commit.file_counts = Some(details.counts);
+                commit.changed_paths = Some(details.paths);
+            }
         }
     }
 
-    fn batch_file_counts(&self, ids: &[&str]) -> Result<HashMap<String, FileCounts>> {
+    fn batch_file_details(&self, ids: &[&str]) -> Result<HashMap<String, ChangedFiles>> {
         if ids.is_empty() {
             return Ok(HashMap::new());
         }
@@ -97,22 +120,22 @@ impl Repo {
                 .arg("--"),
             MAX_METADATA,
         )?;
-        parse_counts(&output)
+        parse_file_details(&output)
     }
 }
 
-fn parse_counts(output: &[u8]) -> Result<HashMap<String, FileCounts>> {
+fn parse_file_details(output: &[u8]) -> Result<HashMap<String, ChangedFiles>> {
     let mut records = output.split_terminator_nul();
-    let mut counts = HashMap::new();
+    let mut changes = HashMap::new();
     let mut current = None;
     while let Some(record) = records.next() {
         if record.is_empty() {
             let id = std::str::from_utf8(records.next().context("Missing commit ID")?)?;
             ensure!(valid_id(id), "Invalid commit ID");
             current = Some(
-                counts
+                changes
                     .entry(id.to_owned())
-                    .or_insert_with(FileCounts::default),
+                    .or_insert_with(ChangedFiles::default),
             );
         } else {
             let code = record.strip_prefix(b"\n").unwrap_or(record);
@@ -126,15 +149,17 @@ fn parse_counts(output: &[u8]) -> Result<HashMap<String, FileCounts>> {
                 ),
                 "Invalid file status"
             );
-            records.next().context("Missing changed path")?;
-            if matches!(*status, b'R' | b'C') {
-                records.next().context("Missing destination path")?;
-            }
-            current
+            let details = current
                 .as_deref_mut()
-                .context("File status outside a commit")?
-                .count(*status);
+                .context("File status outside a commit")?;
+            let path = records.next().context("Missing changed path")?;
+            details.paths.push(search_path(OsStr::from_bytes(path)));
+            if matches!(*status, b'R' | b'C') {
+                let new = records.next().context("Missing destination path")?;
+                details.paths.push(search_path(OsStr::from_bytes(new)));
+            }
+            details.counts.count(*status);
         }
     }
-    Ok(counts)
+    Ok(changes)
 }

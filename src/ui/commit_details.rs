@@ -230,6 +230,7 @@ mod tests {
             subject: "Review subject".into(),
             body: "A useful description\r\n  of the change.\n\n".into(),
             file_counts: None,
+            changed_paths: None,
         };
         let mut size = egui::Vec2::ZERO;
         let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {

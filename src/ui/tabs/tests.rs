@@ -107,6 +107,107 @@ fn shortcuts_switch_numbered_tabs_and_close_the_active_tab() {
 }
 
 #[test]
+fn command_f_focuses_file_search_and_native_select_all_can_clear_it() {
+    let ctx = egui::Context::default();
+    let mut app = App::with_engine(Err("Not needed".into()));
+    let mut view = RepoView::with_engine(Err("Not needed".into()));
+    view.repo = Some(crate::git::Repo(".".into()));
+    app.tabs.push(Tab {
+        directory: Some(".".into()),
+        view,
+    });
+    let cmd = Modifiers {
+        mac_cmd: true,
+        command: true,
+        ..Modifiers::NONE
+    };
+    let key = |key, modifiers| egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    let frame = |app: &mut App, events| {
+        let mut input = egui::RawInput {
+            events,
+            ..Default::default()
+        };
+        app.raw_input_hook(&ctx, &mut input);
+        ctx.run_ui(input, |ui| app.tabs[0].view.files_panel(ui))
+            .textures_delta
+            .clear();
+    };
+    for erase in [Key::Backspace, Key::Delete] {
+        app.tabs[0]
+            .view
+            .restore_file_query("KNOWLEDGE_TRANSFER".into());
+        frame(&mut app, vec![key(Key::F, cmd)]);
+        assert!(app.tabs[0].view.file_search.has_focus(&ctx));
+        frame(
+            &mut app,
+            vec![key(Key::A, cmd), key(erase, Modifiers::NONE)],
+        );
+        assert!(app.tabs[0].view.saved_file_query().is_empty());
+    }
+}
+
+#[test]
+fn escape_restores_the_pane_for_arrow_navigation_without_clearing_search() {
+    use crate::{git::File, navigation::Target};
+
+    let ctx = egui::Context::default();
+    let mut app = App::with_engine(Err("Not needed".into()));
+    let mut view = RepoView::with_engine(Err("Not needed".into()));
+    view.repo = Some(crate::git::Repo(".".into()));
+    view.has_working_tree = true;
+    view.set_files(
+        ["first.txt", "matching.txt"]
+            .map(|path| File {
+                status: "M".into(),
+                old_path: path.into(),
+                new_path: path.into(),
+                old: None,
+                new: None,
+            })
+            .into(),
+    );
+    view.restore_file_query("match".into());
+    app.tabs.push(Tab {
+        directory: Some(".".into()),
+        view,
+    });
+    let cmd = Modifiers {
+        mac_cmd: true,
+        command: true,
+        ..Modifiers::NONE
+    };
+    for (before, after) in [
+        (Target::Reference, Target::Reference),
+        (Target::Diff, Target::Diff),
+        (Target::File(0), Target::File(1)),
+    ] {
+        app.tabs[0].view.keyboard = Some(before);
+        press(&mut app, &ctx, Key::F, cmd);
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            app.tabs[0].view.files_panel(ui)
+        })
+        .textures_delta
+        .clear();
+        assert!(app.tabs[0].view.file_search.has_focus(&ctx));
+        press(&mut app, &ctx, Key::Escape, Modifiers::NONE);
+        assert!(!app.tabs[0].view.file_search.has_focus(&ctx));
+        assert_eq!(app.tabs[0].view.keyboard, Some(after));
+        assert_eq!(app.tabs[0].view.saved_file_query(), "match");
+        if after == Target::Reference {
+            press(&mut app, &ctx, Key::ArrowDown, Modifiers::NONE);
+            app.tabs[0].view.navigate(&ctx);
+            assert_eq!(app.tabs[0].view.keyboard, Some(Target::Current));
+        }
+    }
+}
+
+#[test]
 fn double_click_opens_the_picker_only_after_the_new_tab_is_drawn() {
     let ctx = egui::Context::default();
     let mut app = App::with_engine(Err("Not needed".into()));

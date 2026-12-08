@@ -9,7 +9,9 @@ description = "Read Git commits with structural diffs"
 [dependencies]
 anyhow = "1.0"
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "glow", "persistence"] }
+egui_commonmark = { version = "0.27", default-features = false, features = ["pulldown_cmark"] }
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+pulldown-cmark = { version = "0.13", default-features = false }
 rfd = { version = "0.18", default-features = false }
 rustix = { version = "1.1", features = ["fs"] }
 serde = { version = "1.0", features = ["derive"] }

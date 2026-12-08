@@ -171,6 +171,15 @@ impl App {
     fn apply(&mut self, ctx: &egui::Context, action: Action, focus: bool) {
         match action {
             Action::Open => self.open_requested = true,
+            Action::FindFiles => {
+                if let Some(tab) = self.tabs.get_mut(self.active)
+                    && tab.view.repo.is_some()
+                {
+                    self.focus_selected = false;
+                    egui::Popup::close_all(ctx);
+                    tab.view.focus_file_search(ctx);
+                }
+            }
             Action::NewTab => self.new_tab(ctx, focus),
             Action::NewTabAndOpen => {
                 self.new_tab(ctx, focus);
@@ -257,10 +266,12 @@ impl eframe::App for App {
             }
             false
         });
-        if !self.strip_has_focus(ctx)
-            && let Some(tab) = self.tabs.get_mut(self.active)
-        {
-            tab.view.intercept_arrows(ctx, raw);
+        let strip_has_focus = self.strip_has_focus(ctx);
+        if let Some(tab) = self.tabs.get_mut(self.active) {
+            tab.view.intercept_search_escape(ctx, raw);
+            if !strip_has_focus {
+                tab.view.intercept_arrows(ctx, raw);
+            }
         }
     }
 

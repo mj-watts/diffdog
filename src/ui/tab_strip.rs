@@ -16,6 +16,7 @@ pub(super) struct TabLabel<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Action {
     Open,
+    FindFiles,
     NewTab,
     NewTabAndOpen,
     Select(usize),

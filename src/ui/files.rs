@@ -2,30 +2,233 @@ use super::{
     RepoView,
     commit_details::show_commit_details,
     file_tree::{
-        FILE_ROW_HEIGHT, FileRow, compact_rows, file_status, paint_tree_guides, show_directory_row,
-        show_visible_rows, toggle_directory, tree_indent, visible_rows,
+        FILE_ROW_HEIGHT, FileRow, compact_rows, file_status, group_files, paint_tree_guides,
+        show_directory_row, show_visible_rows, toggle_directory, tree_indent, visible_rows,
     },
     jobs::REFRESHING,
     shell::{change_accent, focus_ring, reveal_tab_focus},
     working_tree::working_status,
 };
-use crate::navigation::Target;
+use crate::{git::File, navigation::Target};
 use eframe::egui::{self, Atom, AtomExt, RichText, ScrollArea, Ui, vec2};
-use std::path::Path;
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+    sync::LazyLock,
+};
+
+#[derive(Default)]
+pub(super) struct FileSearch {
+    query: String,
+    rows: Vec<FileRow>,
+    dimmed_commits: Vec<bool>,
+    input_id: Option<egui::Id>,
+    focus_requested: bool,
+    return_target: Option<Target>,
+}
+
+impl FileSearch {
+    fn active(&self) -> bool {
+        !self.query.trim().is_empty()
+    }
+
+    pub(super) fn remember_target(&mut self, target: Target) {
+        self.return_target = Some(target);
+    }
+
+    pub(super) fn has_focus(&self, ctx: &egui::Context) -> bool {
+        self.input_id
+            .is_some_and(|id| ctx.memory(|m| m.has_focus(id)))
+    }
+}
 
 impl RepoView {
+    pub(super) fn set_files(&mut self, files: Vec<File>) {
+        self.file_rows = group_files(&files, "");
+        self.files = files;
+        self.refresh_file_search();
+    }
+
+    pub(super) fn saved_file_query(&self) -> String {
+        self.file_search.query.clone()
+    }
+
+    pub(super) fn restore_file_query(&mut self, query: String) {
+        self.file_search.query = query;
+        self.refresh_file_search();
+        self.refresh_history_search();
+    }
+
+    pub(super) fn file_matches_search(&self, index: usize) -> bool {
+        !self.file_search.active()
+            || self
+                .file_search
+                .rows
+                .iter()
+                .any(|row| matches!(row, FileRow::File { index: found, .. } if *found == index))
+    }
+
+    pub(super) fn commit_is_dimmed(&self, index: usize) -> bool {
+        self.file_search
+            .dimmed_commits
+            .get(index)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub(super) fn refresh_history_search(&mut self) {
+        let query = self.file_search.query.trim().to_lowercase();
+        self.file_search.dimmed_commits.clear();
+        if query.is_empty() {
+            return;
+        }
+        self.file_search.dimmed_commits = self
+            .commits
+            .iter()
+            .map(|commit| {
+                commit
+                    .changed_paths
+                    .as_ref()
+                    .is_some_and(|paths| !paths.iter().any(|path| path.contains(&query)))
+            })
+            .collect();
+    }
+
+    fn refresh_file_search(&mut self) {
+        self.file_search.rows = if self.file_search.active() {
+            group_files(&self.files, &self.file_search.query)
+        } else {
+            Vec::new()
+        };
+    }
+
+    pub(super) fn visible_file_rows(&self) -> impl Iterator<Item = &FileRow> {
+        static EXPANDED: LazyLock<HashSet<PathBuf>> = LazyLock::new(HashSet::new);
+        let (rows, collapsed) = if self.file_search.active() {
+            (&self.file_search.rows, &*EXPANDED)
+        } else {
+            (&self.file_rows, &self.collapsed_dirs)
+        };
+        visible_rows(rows, collapsed)
+    }
+
+    pub(super) fn pause_pane_navigation(&mut self) {
+        if let Some(target) = self.keyboard.take() {
+            self.file_search.remember_target(target);
+        }
+        self.summary.cancel_auto_focus();
+    }
+
+    pub(super) fn focus_file_search(&mut self, ctx: &egui::Context) {
+        self.pause_pane_navigation();
+        if let Some(id) = self.file_search.input_id {
+            ctx.memory_mut(|m| m.request_focus(id));
+        } else {
+            self.file_search.focus_requested = true;
+        }
+        ctx.request_repaint();
+    }
+
+    pub(super) fn intercept_search_escape(
+        &mut self,
+        ctx: &egui::Context,
+        raw: &mut egui::RawInput,
+    ) {
+        let Some(id) = self
+            .file_search
+            .input_id
+            .filter(|id| ctx.memory(|m| m.has_focus(*id)))
+        else {
+            return;
+        };
+        let mut escaped = false;
+        raw.events.retain(|event| {
+            if matches!(event, egui::Event::Key { key: egui::Key::Escape, pressed: true, modifiers, .. } if modifiers.is_none()) {
+                escaped = true;
+                false
+            } else {
+                true
+            }
+        });
+        if !escaped {
+            return;
+        }
+        ctx.memory_mut(|m| m.surrender_focus(id));
+        let target = match self.file_search.return_target {
+            Some(Target::File(index)) if !self.visible_files().any(|i| i == index) => self
+                .file
+                .filter(|index| self.visible_files().any(|i| i == *index))
+                .or_else(|| self.visible_files().next())
+                .map_or(Target::Files, Target::File),
+            Some(Target::Commit(index)) if index >= self.commits.len() => self
+                .selected
+                .filter(|index| *index < self.commits.len())
+                .map_or(Target::Reference, Target::Commit),
+            target => target.unwrap_or(Target::Files),
+        };
+        self.keyboard = Some(target);
+        self.reveal_focus = true;
+        ctx.request_repaint();
+    }
+
+    fn file_search_bar(&mut self, ui: &mut Ui) -> bool {
+        let id = ui.make_persistent_id("file-search-input");
+        if std::mem::take(&mut self.file_search.focus_requested) {
+            ui.memory_mut(|m| m.request_focus(id));
+        }
+        let search = ui
+            .add(
+                egui::TextEdit::singleline(&mut self.file_search.query)
+                    .id(id)
+                    .hint_text("Search files by name or path…")
+                    .desired_width(f32::INFINITY),
+            )
+            .on_hover_text("Find files (⌘F)");
+        self.file_search.input_id = Some(search.id);
+        if search.gained_focus() {
+            self.pause_pane_navigation();
+        }
+        if search.changed() {
+            self.refresh_file_search();
+            self.refresh_history_search();
+            ui.ctx().request_repaint();
+        }
+        let submit = self.pending != Some(REFRESHING)
+            && (search.has_focus() || search.lost_focus())
+            && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if submit {
+            let first = self.visible_file_rows().find_map(|row| match row {
+                FileRow::File { index, .. } => Some(*index),
+                _ => None,
+            });
+            if let Some(index) = first {
+                search.surrender_focus();
+                self.keyboard = Some(Target::File(index));
+                self.reveal_focus = true;
+                self.choose_file(ui.ctx(), index);
+            }
+        }
+        search.changed()
+    }
+
     pub(super) fn files_panel(&mut self, ui: &mut Ui) {
+        let search_changed = self.file_search_bar(ui);
+        ui.separator();
         if self.pending == Some(REFRESHING) {
             ui.disable();
         }
-        let commit = (!self.show_working_tree)
+        let commit = (!self.show_working_tree && !self.current.active)
             .then(|| {
                 self.selected
                     .and_then(|index| self.commits.get(index))
                     .map(|commit| commit.id.clone())
             })
             .flatten();
-        if self.show_working_tree {
+        if self.current.active {
+            ui.heading("Current files");
+            ui.weak("Tracked and non-ignored files on disk");
+            ui.separator();
+        } else if self.show_working_tree {
             ui.heading(RichText::new("Working tree").color(change_accent(ui.visuals().dark_mode)));
             ui.weak(&self.refs[0].name);
             ui.separator();
@@ -36,12 +239,15 @@ impl RepoView {
                 self.choose_commit(ui.ctx(), index, parent);
             }
         }
-        let list = ScrollArea::vertical()
-            .id_salt(("file-pane", commit))
+        let mut list = ScrollArea::vertical()
+            .id_salt(("file-pane", self.current.active, commit))
             // Update the virtual row range before the next Tab event.
             .animated(false)
-            .auto_shrink([false, false])
-            .show(ui, |ui| self.show_files_content(ui));
+            .auto_shrink([false, false]);
+        if search_changed {
+            list = list.vertical_scroll_offset(0.0);
+        }
+        let list = list.show(ui, |ui| self.show_files_content(ui));
         if self.keyboard == Some(Target::Files) {
             ui.painter().rect_stroke(
                 list.inner_rect,
@@ -54,7 +260,9 @@ impl RepoView {
 
     fn show_files_content(&mut self, ui: &mut Ui) {
         if self.files.is_empty() {
-            if self.show_working_tree {
+            if self.current.active && self.pending.is_none() && self.error.is_none() {
+                ui.weak("No current files.");
+            } else if self.show_working_tree {
                 match &self.working_files {
                     None => {
                         ui.weak("Checking for uncommitted changes…");
@@ -72,13 +280,23 @@ impl RepoView {
             }
             return;
         }
+        if self.file_search.active() && self.file_search.rows.is_empty() {
+            ui.weak("No files match your search.");
+            return;
+        }
         compact_rows(ui, |ui| self.show_file_tree(ui));
     }
 
     fn show_file_tree(&mut self, ui: &mut Ui) {
         let mut selected = None;
         let mut toggle = None;
-        let rows: Vec<_> = visible_rows(&self.file_rows, &self.collapsed_dirs).collect();
+        // Borrow the backing fields directly so row widgets can also update selection.
+        let searching = self.file_search.active();
+        let rows: Vec<_> = if searching {
+            self.file_search.rows.iter().collect()
+        } else {
+            visible_rows(&self.file_rows, &self.collapsed_dirs).collect()
+        };
         let reveal_selected = std::mem::take(&mut self.reveal_selected_file);
         let reveal = if self.reveal_focus
             && let Some(Target::File(index)) = self.keyboard
@@ -100,8 +318,8 @@ impl RepoView {
                 paint_tree_guides(ui, row.depth(), next_depth);
                 match row {
                     FileRow::Directory { path, depth } => {
-                        if show_directory_row(ui, path, *depth, self.collapsed_dirs.contains(path))
-                        {
+                        let collapsed = (!searching).then(|| self.collapsed_dirs.contains(path));
+                        if show_directory_row(ui, path, *depth, collapsed) {
                             toggle = Some(path.clone());
                         }
                     }
@@ -113,7 +331,9 @@ impl RepoView {
                             .to_string_lossy();
                         let (badge, status, color) =
                             file_status(&file.status, ui.visuals().dark_mode);
-                        let tooltip = if self.show_working_tree {
+                        let tooltip = if self.current.active {
+                            file.label()
+                        } else if self.show_working_tree {
                             self.working_files
                                 .as_ref()
                                 .and_then(|files| files.as_ref().ok())
@@ -125,18 +345,19 @@ impl RepoView {
                         let width = ui.available_width();
                         ui.horizontal(|ui| {
                             ui.add_space(tree_indent(*depth, width));
+                            let is_selected = self.file == Some(*index);
+                            let name = name.as_ref().atom_shrink(true);
+                            let button = if self.current.active {
+                                egui::Button::selectable(is_selected, (name, Atom::grow()))
+                            } else {
+                                let badge = RichText::new(badge).monospace().strong().color(color);
+                                egui::Button::selectable(is_selected, (badge, name, Atom::grow()))
+                            };
                             let response = ui
                                 .add(
-                                    egui::Button::selectable(
-                                        self.file == Some(*index),
-                                        (
-                                            RichText::new(badge).monospace().strong().color(color),
-                                            name.as_ref().atom_shrink(true),
-                                            Atom::grow(),
-                                        ),
-                                    )
-                                    .truncate()
-                                    .min_size(vec2(ui.available_width(), FILE_ROW_HEIGHT)),
+                                    button
+                                        .truncate()
+                                        .min_size(vec2(ui.available_width(), FILE_ROW_HEIGHT)),
                                 )
                                 .on_hover_text(tooltip);
                             reveal_tab_focus(&response);
@@ -147,6 +368,9 @@ impl RepoView {
                             {
                                 response.request_focus();
                                 self.reveal_focus = false;
+                            }
+                            if response.has_focus() && self.keyboard.is_none() {
+                                self.file_search.return_target = Some(Target::File(*index));
                             }
                             if keyboard_row || response.has_focus() {
                                 focus_ring(ui, &response);
@@ -182,9 +406,120 @@ impl RepoView {
 mod tests {
     use super::*;
     use crate::{
-        git::{File, Repo},
-        ui::{file_tree::group_files, test_support::collect_text},
+        git::{Commit, Repo},
+        ui::test_support::collect_text,
     };
+
+    #[test]
+    fn partial_path_search_dims_known_nonmatches_even_if_no_loaded_commit_matches() {
+        let mut view = RepoView::with_engine(Err("unused".into()));
+        view.commits = [Some("docs/knowledge_transfer.md"), Some("other.md"), None]
+            .map(|path| Commit {
+                id: String::new(),
+                parents: Vec::new(),
+                author: String::new(),
+                author_email: String::new(),
+                date: String::new(),
+                committer: String::new(),
+                committer_email: String::new(),
+                committed_date: String::new(),
+                subject: String::new(),
+                body: String::new(),
+                file_counts: None,
+                changed_paths: path.map(|path| vec![path.to_owned()]),
+            })
+            .into();
+        view.restore_file_query("  KNOW  ".into());
+        assert_eq!(
+            [0, 1, 2].map(|i| view.commit_is_dimmed(i)),
+            [false, true, false]
+        );
+        let saved = serde_json::to_string(&view.saved_selection()).unwrap();
+        let selection: crate::ui::session::Selection = serde_json::from_str(&saved).unwrap();
+        assert_eq!(selection.file_query, "  KNOW  ");
+        view.restore_file_query("No match".into());
+        assert_eq!(
+            [0, 1, 2].map(|i| view.commit_is_dimmed(i)),
+            [true, true, false]
+        );
+        view.restore_file_query(String::new());
+        assert_eq!([0, 1, 2].map(|i| view.commit_is_dimmed(i)), [false; 3]);
+    }
+
+    #[test]
+    fn search_finds_nested_paths_and_return_opens_the_first_result() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("docs")).unwrap();
+        std::fs::write(dir.path().join("docs/README.md"), "# Nested readme").unwrap();
+        let ctx = egui::Context::default();
+        let mut view = RepoView::with_engine(Err("unused".into()));
+        view.repo = Some(Repo(dir.path().to_owned()));
+        view.current.active = true;
+        view.set_files(
+            ["README.md", "docs/howto.txt", "docs/README.md"]
+                .map(|path| File {
+                    status: String::new(),
+                    old_path: path.into(),
+                    new_path: path.into(),
+                    old: None,
+                    new: None,
+                })
+                .into(),
+        );
+        view.collapsed_dirs.insert("docs".into());
+        let frame = |view: &mut RepoView, events: Vec<egui::Event>, focus| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    view.navigate(ui.ctx());
+                    view.files_panel(ui);
+                    if focus {
+                        ui.memory_mut(|m| m.request_focus(view.file_search.input_id.unwrap()));
+                    }
+                },
+            );
+            output.textures_delta.clear();
+        };
+        frame(&mut view, vec![], true);
+        frame(
+            &mut view,
+            vec![egui::Event::Text("DOCS/READ".into())],
+            false,
+        );
+        assert_eq!(view.file_search.query, "DOCS/READ");
+        assert_eq!(
+            view.visible_file_rows()
+                .filter_map(|row| match row {
+                    FileRow::File { index, .. } => Some(*index),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+            [2]
+        );
+        frame(
+            &mut view,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            false,
+        );
+        assert_eq!(view.file, Some(2));
+        assert!(!view.file_search.has_focus(&ctx));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while view.pending.is_some() {
+            view.receive(&ctx);
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(view.current.preview.is_some_and(|result| result.is_ok()));
+    }
 
     #[test]
     fn tab_and_shift_tab_follow_file_rows_past_the_viewport_edge() {
@@ -203,7 +538,7 @@ mod tests {
                 }
             })
             .collect();
-        view.file_rows = group_files(&view.files);
+        view.file_rows = group_files(&view.files, "");
         view.keyboard = Some(Target::File(0));
         view.reveal_focus = true;
 

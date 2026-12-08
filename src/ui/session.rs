@@ -14,6 +14,10 @@ pub(super) struct Selection {
     pub history_depth: usize,
     pub file: Option<OsString>,
     pub working_side: Option<WorkingSide>,
+    #[serde(default)]
+    pub current_files: bool,
+    #[serde(default)]
+    pub file_query: String,
     pub remembered_working_file: Option<(OsString, WorkingSide)>,
 }
 
@@ -41,7 +45,9 @@ impl RepoView {
             .file
             .and_then(|index| self.files.get(index))
             .map(|file| file.new_path.clone());
-        let (file, working_side) = if self.show_working_tree {
+        let (file, working_side) = if self.current.active {
+            (self.current.path.clone(), None)
+        } else if self.show_working_tree {
             self.remembered_working_file
                 .as_ref()
                 .map_or((file, Some(self.working_side)), |(path, side)| {
@@ -65,6 +71,8 @@ impl RepoView {
             history_depth: self.commits.len(),
             file,
             working_side,
+            current_files: self.current.active,
+            file_query: self.saved_file_query(),
             remembered_working_file: if self.show_working_tree {
                 None
             } else {
@@ -76,6 +84,7 @@ impl RepoView {
     pub(super) fn restore_selection(&mut self, ctx: &egui::Context) {
         let saved = self.startup_selection.take().unwrap_or_default();
         self.remembered_working_file = saved.remembered_working_file;
+        self.restore_file_query(saved.file_query);
         let found = saved.comparison.as_ref().and_then(|comparison| {
             let index = self
                 .commits
@@ -93,7 +102,15 @@ impl RepoView {
                 .unwrap_or(0);
             Some((index, parent))
         });
-        if let Some(side) = saved.working_side
+        if saved.current_files && self.has_working_tree {
+            let (index, parent) = found.unwrap_or((0, 0));
+            self.selected = self.commits.get(index).map(|_| index);
+            self.parent = parent;
+            self.current.path = saved.file;
+            self.keyboard = Some(Target::Current);
+            self.reveal_focus = true;
+            self.select_current_files(ctx);
+        } else if let Some(side) = saved.working_side
             && self.has_working_tree
         {
             let (index, parent) = found.unwrap_or((0, 0));

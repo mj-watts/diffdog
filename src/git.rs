@@ -1,3 +1,4 @@
+mod current_files;
 mod file_counts;
 
 pub use file_counts::FileCounts;
@@ -52,6 +53,12 @@ pub struct Commit {
     pub subject: String,
     pub body: String,
     pub file_counts: Option<FileCounts>,
+    /// Case-normalized paths changed versus the first parent, when available.
+    pub changed_paths: Option<Vec<String>>,
+}
+
+pub fn search_path(path: &OsStr) -> String {
+    path.to_string_lossy().to_lowercase()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -463,7 +470,6 @@ impl Repo {
             return Ok(Vec::new());
         }
         ensure!(valid_id(target), "Invalid history revision");
-        let mut commits = Vec::new();
         let output = run(
             self.command().args([
                 "log",
@@ -473,7 +479,7 @@ impl Repo {
                 "--no-show-signature",
                 "--no-decorate",
                 "--encoding=UTF-8",
-                "--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%s%x00%b",
+                HISTORY_FORMAT,
                 &format!("--skip={skip}"),
                 &format!("--max-count={PAGE_SIZE}"),
                 target,
@@ -481,35 +487,8 @@ impl Repo {
             ]),
             MAX_METADATA,
         )?;
-        let mut fields = output.split_terminator_nul();
-        while let Some(id) = fields.next() {
-            let mut get = || {
-                fields
-                    .next()
-                    .map(decode)
-                    .context("Incomplete Git history record")
-            };
-            let id = decode(id);
-            let parents: Vec<_> = get()?.split_ascii_whitespace().map(str::to_owned).collect();
-            ensure!(
-                valid_id(&id) && parents.iter().all(|p| valid_id(p)),
-                "Invalid Git history record"
-            );
-            commits.push(Commit {
-                id,
-                parents,
-                author: get()?,
-                author_email: get()?,
-                date: get()?,
-                committer: get()?,
-                committer_email: get()?,
-                committed_date: get()?,
-                subject: get()?,
-                body: get()?,
-                file_counts: None,
-            });
-        }
-        self.load_file_counts(&mut commits);
+        let mut commits = parse_history(&output)?;
+        self.load_file_details(&mut commits);
         Ok(commits)
     }
 
@@ -589,6 +568,43 @@ impl Repo {
         );
         run(self.command().args(["cat-file", "blob", &entry.oid]), limit)
     }
+}
+
+const HISTORY_FORMAT: &str =
+    "--format=%H%x00%P%x00%an%x00%ae%x00%aI%x00%cn%x00%ce%x00%cI%x00%s%x00%b";
+
+fn parse_history(output: &[u8]) -> Result<Vec<Commit>> {
+    let mut commits = Vec::new();
+    let mut fields = output.split_terminator_nul();
+    while let Some(id) = fields.next() {
+        let mut get = || {
+            fields
+                .next()
+                .map(decode)
+                .context("Incomplete Git history record")
+        };
+        let id = decode(id);
+        let parents: Vec<_> = get()?.split_ascii_whitespace().map(str::to_owned).collect();
+        ensure!(
+            valid_id(&id) && parents.iter().all(|p| valid_id(p)),
+            "Invalid Git history record"
+        );
+        commits.push(Commit {
+            id,
+            parents,
+            author: get()?,
+            author_email: get()?,
+            date: get()?,
+            committer: get()?,
+            committer_email: get()?,
+            committed_date: get()?,
+            subject: get()?,
+            body: get()?,
+            file_counts: None,
+            changed_paths: None,
+        });
+    }
+    Ok(commits)
 }
 
 fn read_worktree_file(root: &Path, path: &Path, limit: usize) -> Result<Vec<u8>> {

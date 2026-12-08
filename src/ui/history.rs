@@ -55,6 +55,9 @@ impl RepoView {
         if dropdown.response.clicked() {
             self.keyboard = Some(Target::Reference);
         }
+        if self.keyboard.is_none() && dropdown.response.has_focus() {
+            self.file_search.remember_target(Target::Reference);
+        }
         if self.keyboard == Some(Target::Reference) {
             if self.reveal_focus {
                 dropdown.response.request_focus();
@@ -86,6 +89,24 @@ impl RepoView {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 if self.has_working_tree {
+                    let (row, _) =
+                        history_row(ui, self.current.active, "Current files", None, "", false);
+                    let row = row.on_hover_text("Browse files as they are on disk");
+                    if self.keyboard.is_none() && row.has_focus() {
+                        self.file_search.remember_target(Target::Current);
+                    }
+                    if self.keyboard == Some(Target::Current) {
+                        focus_ring(ui, &row);
+                        if self.reveal_focus {
+                            row.request_focus();
+                            row.scroll_to_me(None);
+                            self.reveal_focus = false;
+                        }
+                    }
+                    if row.clicked() {
+                        self.keyboard = Some(Target::Current);
+                        self.select_current_files(ui.ctx());
+                    }
                     let label = match &self.working_files {
                         Some(Ok(files)) => format!("Working tree ({})", files.len()),
                         _ => "Working tree".into(),
@@ -100,12 +121,16 @@ impl RepoView {
                                 RichText::new(&label).color(color),
                                 self.working_counts,
                                 " (staged, unstaged, and untracked)",
+                                false,
                             )
                         })
                         .inner;
                     let row = row.on_hover_text(
                         "Staged, unstaged, and untracked files in the current checkout",
                     );
+                    if self.keyboard.is_none() && row.has_focus() {
+                        self.file_search.remember_target(Target::WorkingTree);
+                    }
                     if self.keyboard == Some(Target::WorkingTree) {
                         focus_ring(ui, &row);
                         if self.reveal_focus {
@@ -122,7 +147,7 @@ impl RepoView {
                 for (i, commit) in self.commits.iter().enumerate() {
                     let (response, counts_clicked) = history_row(
                         ui,
-                        !self.show_working_tree && self.selected == Some(i),
+                        !self.show_working_tree && !self.current.active && self.selected == Some(i),
                         commit.subject.as_str(),
                         commit.file_counts,
                         if commit.parents.len() > 1 {
@@ -130,7 +155,11 @@ impl RepoView {
                         } else {
                             ""
                         },
+                        self.commit_is_dimmed(i),
                     );
+                    if self.keyboard.is_none() && response.has_focus() {
+                        self.file_search.remember_target(Target::Commit(i));
+                    }
                     if self.keyboard == Some(Target::Commit(i)) {
                         focus_ring(ui, &response);
                         if self.reveal_focus {
@@ -162,8 +191,12 @@ fn history_row(
     subject: impl Into<RichText>,
     counts: Option<FileCounts>,
     counts_context: &str,
+    dimmed: bool,
 ) -> (egui::Response, bool) {
     ui.scope(|ui| {
+        if dimmed {
+            ui.multiply_opacity(0.58);
+        }
         if counts.is_some() {
             ui.spacing_mut().item_spacing.y = 0.0;
             ui.spacing_mut().button_padding.y = 3.0;
@@ -245,6 +278,27 @@ mod tests {
     use crate::ui::test_support::collect_text;
 
     #[test]
+    fn nonmatching_commit_rows_paint_muted_text() {
+        let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            history_row(ui, false, "Matching commit", None, "", false);
+            history_row(ui, false, "Nonmatching commit", None, "", true);
+        });
+        output.textures_delta.clear();
+        let mut texts = Vec::new();
+        for shape in &output.shapes {
+            collect_text(&shape.shape, &mut texts);
+        }
+        let color = |subject| {
+            let shape = texts
+                .iter()
+                .find(|text| text.galley.text() == subject)
+                .unwrap();
+            shape.override_text_color.unwrap_or(shape.fallback_color)
+        };
+        assert!(color("Nonmatching commit").a() < color("Matching commit").a());
+    }
+
+    #[test]
     fn tab_focus_scrolls_the_commit_list() {
         use crate::git::{Commit, Ref, Repo};
 
@@ -268,6 +322,7 @@ mod tests {
                 subject: format!("Commit {i:02}"),
                 body: String::new(),
                 file_counts: None,
+                changed_paths: None,
             })
             .collect();
         view.keyboard = Some(Target::Commit(0));
@@ -392,8 +447,8 @@ mod tests {
         let mut output = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
             ui.allocate_ui(vec2(210.0, 120.0), |ui| {
                 ui.set_width(210.0);
-                let (short, _) = history_row(ui, true, "Short", None, "");
-                let (long, _) = history_row(ui, false, "This long commit subject wraps instead of being truncated when the history sidebar is narrow", None, "");
+                let (short, _) = history_row(ui, true, "Short", None, "", false);
+                let (long, _) = history_row(ui, false, "This long commit subject wraps instead of being truncated when the history sidebar is narrow", None, "", false);
                 assert!(long.rect.height() > short.rect.height());
                 assert_eq!(short.rect.width(), long.rect.width());
             });
