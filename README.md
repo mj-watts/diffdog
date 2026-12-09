@@ -1,4 +1,8 @@
-# Diffdog
+<p align="center">
+  <img src="macos/Diffdog.png" alt="Diffdog app icon" width="128">
+</p>
+
+<h1 align="center">Diffdog</h1>
 
 Diffdog is a read-only Git viewer for macOS. Open a local repository to browse files, review uncommitted changes, or compare a commit side by side. No account or internet connection is needed to browse.
 
