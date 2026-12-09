@@ -2,6 +2,9 @@ use super::shell::{TOOLBAR_ICON_SIZE, change_accent, toolbar_icon};
 use eframe::egui::{self, Color32, FontId, Rect, Response, Sense, Ui, pos2, vec2};
 use std::path::Path;
 
+mod attention;
+pub(super) use attention::{Attention, Indicator};
+
 const HEIGHT: f32 = 32.0;
 const MIN_WIDTH: f32 = 168.0;
 const MAX_WIDTH: f32 = 230.0;
@@ -11,6 +14,7 @@ pub(super) struct TabLabel<'a> {
     pub id: u64,
     pub path: Option<&'a Path>,
     pub changes: usize,
+    pub indicator: Indicator,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -147,11 +151,14 @@ fn tab_button(
         Sense::click(),
     );
     let title = tab.path.map_or_else(|| "New Tab".into(), tab_title);
-    let label = if tab.changes == 0 {
+    let mut label = if tab.changes == 0 {
         title.to_string()
     } else {
         format!("{title}, {} changed files", tab.changes)
     };
+    if tab.indicator.bell > 0.0 {
+        label.push_str(", repository changes detected");
+    }
     body.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, &label));
     close.widget_info(|| {
         egui::WidgetInfo::labeled(egui::Role::Button, true, format!("Close {title}"))
@@ -165,12 +172,14 @@ fn tab_button(
         } else {
             visuals.widgets.inactive.weak_bg_fill
         };
+        let fill = fill.lerp_to_gamma(Color32::WHITE, tab.indicator.flash);
         let painter = ui.painter_at(rect);
         let color = if selected {
             visuals.selection.stroke.color
         } else {
             visuals.text_color()
         };
+        let color = color.lerp_to_gamma(Color32::from_gray(24), tab.indicator.flash);
         painter.rect_filled(rect, 5, fill);
         if close.hovered() {
             painter.rect_filled(
@@ -183,7 +192,9 @@ fn tab_button(
         let stroke = egui::Stroke::new(
             1.3,
             if close.hovered() {
-                visuals.text_color()
+                visuals
+                    .text_color()
+                    .lerp_to_gamma(Color32::from_gray(24), tab.indicator.flash)
             } else {
                 color
             },
@@ -191,7 +202,12 @@ fn tab_button(
         painter.line_segment([center - vec2(3.5, 3.5), center + vec2(3.5, 3.5)], stroke);
         painter.line_segment([center - vec2(3.5, -3.5), center + vec2(3.5, -3.5)], stroke);
         let mut left = rect.left() + 10.0;
-        let right = body_rect.right() - 3.0;
+        let mut right = body_rect.right() - 3.0;
+        if tab.indicator.bell > 0.0 {
+            let bell = color.gamma_multiply(tab.indicator.bell);
+            paint_bell(&painter, pos2(right - 7.0, rect.center().y), bell);
+            right -= 19.0;
+        }
         if index < 9 {
             let shortcut = painter.layout_no_wrap(
                 format!("⌘{}", index + 1),
@@ -201,7 +217,8 @@ fn tab_button(
             left += paint_text(&painter, &shortcut, left, rect.center().y) + 7.0;
         }
         let badge = (tab.changes != 0).then(|| {
-            let orange = change_accent(visuals.dark_mode || selected);
+            let orange = change_accent(visuals.dark_mode || selected)
+                .lerp_to_gamma(change_accent(false), tab.indicator.flash);
             painter.layout_no_wrap(tab.changes.to_string(), FontId::proportional(12.0), orange)
         });
         let badge_space = badge.as_ref().map_or(0.0, |badge| badge.size().x + 6.0);
@@ -230,6 +247,26 @@ fn tab_button(
         body.on_hover_text(tooltip),
         close.on_hover_text("Close tab"),
     )
+}
+
+fn paint_bell(painter: &egui::Painter, center: egui::Pos2, color: Color32) {
+    let outline = [
+        (-5.0, 3.0),
+        (-3.5, 1.0),
+        (-3.5, -1.5),
+        (-2.5, -3.5),
+        (0.0, -4.5),
+        (2.5, -3.5),
+        (3.5, -1.5),
+        (3.5, 1.0),
+        (5.0, 3.0),
+        (-5.0, 3.0),
+    ];
+    painter.add(egui::Shape::line(
+        outline.map(|(x, y)| center + vec2(x, y)).to_vec(),
+        egui::Stroke::new(1.3, color),
+    ));
+    painter.circle_filled(center + vec2(0.0, 5.0), 1.1, color);
 }
 
 fn layout_title(

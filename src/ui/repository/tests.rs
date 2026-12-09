@@ -286,13 +286,6 @@ fn background_checks_notice_files_and_commits_without_resetting_the_view() -> Re
     assert_eq!(app.commits[0].subject, "Lockfile changed");
     assert_eq!(app.commits[app.selected.unwrap()].id, original);
     assert!(app.show_working_tree);
-    focus(false);
-    app.check_repository(&ctx, true);
-    assert!(app.snapshot.is_none() && app.next_check.is_none());
-    focus(true);
-    app.check_repository(&ctx, true);
-    assert!(app.snapshot.is_some());
-    wait(&mut app);
     app.select_history_commit(&ctx, app.selected.unwrap());
     assert!(!app.show_working_tree);
     Ok(())

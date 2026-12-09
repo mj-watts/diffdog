@@ -400,11 +400,69 @@ fn saved_session_reopens_tabs_commits_and_files() -> anyhow::Result<()> {
 }
 
 #[test]
-fn background_badge_updates_and_each_repo_keeps_its_own_view() -> anyhow::Result<()> {
+fn detection_runs_before_the_window_regains_focus() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    git_repo(dir.path())?;
+    let ctx = egui::Context::default();
+    focus(&ctx);
+    let mut app = App::with_engine(Err("Not needed".into()));
+    app.open(&ctx, dir.path().to_owned());
+    poll_until(&mut app, &ctx, |app| {
+        app.tabs[0].view.working_files.is_some()
+    });
+    std::fs::write(dir.path().join("edited.txt"), "changed in another app")?;
+    app.tabs[0].view.next_check = Some(Instant::now());
+    let mut hidden = egui::RawInput {
+        focused: false,
+        ..Default::default()
+    };
+    hidden
+        .viewports
+        .get_mut(&egui::ViewportId::ROOT)
+        .unwrap()
+        .minimized = Some(true);
+    // Exercise the same logic path without doing a UI pass or showing the window.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let _ = ctx.run_logic(&hidden, |ctx| app.poll_tabs(ctx));
+        if app.tabs[0]
+            .label(app.clock.elapsed().as_secs_f64() + 20.0)
+            .indicator
+            .bell
+            == 1.0
+        {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "no notification while the app was hidden"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(!app.window_focused);
+    assert_eq!(
+        app.tabs[0].label(app.clock.elapsed().as_secs_f64()).changes,
+        1
+    );
+    focus(&ctx);
+    app.poll_tabs(&ctx);
+    assert_eq!(
+        app.tabs[0]
+            .label(app.clock.elapsed().as_secs_f64() + 20.0)
+            .indicator
+            .bell,
+        0.0
+    );
+    Ok(())
+}
+
+#[test]
+fn background_repositories_report_changes_until_selected() -> anyhow::Result<()> {
     let first = tempfile::tempdir()?;
     let second = tempfile::tempdir()?;
     git_repo(first.path())?;
     git_repo(second.path())?;
+    std::fs::write(first.path().join("one.txt"), "already dirty\n")?;
     let ctx = egui::Context::default();
     focus(&ctx);
     let mut app = App::with_engine(Err("Not needed".into()));
@@ -414,6 +472,8 @@ fn background_badge_updates_and_each_repo_keeps_its_own_view() -> anyhow::Result
         app.tabs.iter().all(|tab| tab.view.working_files.is_some())
     });
     let first_id = app.tabs[0].view.id;
+    assert_eq!(app.tabs[0].label(0.0).changes, 1);
+    assert_eq!(app.tabs[0].label(0.0).indicator.bell, 0.0);
     app.tabs[0].view.select_working_tree(&ctx);
     assert!(app.tabs[0].view.show_working_tree);
     assert!(!app.tabs[1].view.show_working_tree);
@@ -423,12 +483,28 @@ fn background_badge_updates_and_each_repo_keeps_its_own_view() -> anyhow::Result
         std::fs::write(first.path().join(file), "changed\n")?;
     }
     app.tabs[0].view.next_check = None;
-    poll_until(&mut app, &ctx, |app| app.tabs[0].label().changes == 3);
-    assert_eq!(app.tabs[1].label().changes, 0);
+    poll_until(&mut app, &ctx, |app| app.tabs[0].label(0.0).changes == 3);
+    assert_eq!(app.tabs[1].label(0.0).changes, 0);
     assert_eq!(app.active, 1);
+    let after_flash = app.clock.elapsed().as_secs_f64() + 10.0;
+    assert_eq!(app.tabs[0].label(after_flash).indicator.bell, 1.0);
+    assert_eq!(app.tabs[0].label(after_flash).indicator.flash, 0.0);
     app.open(&ctx, first.path().to_owned());
+    assert_eq!(app.tabs[0].label(after_flash).indicator.bell, 0.0);
     assert_eq!(app.tabs.len(), 2);
     assert_eq!(app.tabs[app.active].view.id, first_id);
     assert!(app.tabs[app.active].view.show_working_tree);
+
+    // Editing an already-dirty file should notify even when the count and Git status stay the same.
+    app.activate(&ctx, 1, false);
+    std::fs::write(
+        first.path().join("one.txt"),
+        "updated while in the background\n",
+    )?;
+    app.tabs[0].view.next_check = None;
+    poll_until(&mut app, &ctx, |app| {
+        app.tabs[0].label(after_flash).indicator.bell > 0.0
+    });
+    assert_eq!(app.tabs[0].label(after_flash).changes, 3);
     Ok(())
 }

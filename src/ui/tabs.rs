@@ -8,7 +8,10 @@ use eframe::egui::{self, Ui};
 mod persistence;
 mod shortcuts;
 use shortcuts::shortcut;
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 struct Tab {
     directory: Option<PathBuf>,
@@ -24,7 +27,7 @@ impl Tab {
             .or(self.directory.as_deref())
     }
 
-    fn label(&self) -> TabLabel<'_> {
+    fn label(&self, now: f64) -> TabLabel<'_> {
         let changes = self
             .view
             .working_files
@@ -35,6 +38,7 @@ impl Tab {
             id: self.view.id,
             path: self.path(),
             changes,
+            indicator: self.view.attention.indicator(now),
         }
     }
 }
@@ -51,6 +55,8 @@ pub struct App {
     open_requested: bool,
     tab_buttons: Vec<egui::Id>,
     strip_controls: Vec<egui::Id>,
+    clock: Instant,
+    window_focused: bool,
 }
 
 impl App {
@@ -81,6 +87,8 @@ impl App {
             open_requested: false,
             tab_buttons: Vec::new(),
             strip_controls: Vec::new(),
+            clock: Instant::now(),
+            window_focused: false,
         }
     }
 
@@ -138,6 +146,7 @@ impl App {
                 }
             });
         }
+        self.tabs[index].view.attention.selected();
         self.reveal_selected = true;
         self.focus_selected = focus;
         ctx.request_repaint();
@@ -222,9 +231,22 @@ impl App {
     }
 
     fn poll_tabs(&mut self, ctx: &egui::Context) {
+        let now = self.clock.elapsed().as_secs_f64();
+        let window_focused = shell::window_focused(ctx);
+        let regained_focus = window_focused && !self.window_focused;
+        self.window_focused = window_focused;
         for (index, tab) in self.tabs.iter_mut().enumerate() {
+            if regained_focus {
+                tab.view.next_check = None;
+            }
+            let active = index == self.active;
             tab.view.receive(ctx);
-            tab.view.check_repository(ctx, index == self.active);
+            tab.view.check_repository(ctx, active);
+            let visible = active && window_focused;
+            if std::mem::take(&mut tab.view.repo_changes_detected) {
+                tab.view.attention.changed(now, visible);
+            }
+            tab.view.attention.update(ctx, now, visible);
         }
     }
 }
@@ -275,16 +297,20 @@ impl eframe::App for App {
         }
     }
 
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_tabs(ctx);
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
-        self.poll_tabs(&ctx);
+        let now = self.clock.elapsed().as_secs_f64();
         let strip_has_focus = self.strip_has_focus(&ctx);
         let strip = egui::Panel::top("repository-tabs")
             .frame(egui::Frame::side_top_panel(ui.style()))
             .show(ui, |ui| {
                 tab_strip::show(
                     ui,
-                    self.tabs.iter().map(Tab::label),
+                    self.tabs.iter().map(|tab| tab.label(now)),
                     self.active,
                     self.reveal_selected,
                     self.focus_selected,
