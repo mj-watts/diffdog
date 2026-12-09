@@ -250,6 +250,13 @@ impl Repo {
         parse_working_files(&bytes)
     }
 
+    pub fn working_file_stamp(&self, file: &WorkingFile) -> Option<WorktreeStamp> {
+        use rustix::fs::{AtFlags, statat};
+        let (parent, name) = open_worktree_parent(&self.0, Path::new(&file.path)).ok()?;
+        let stat = statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW).ok()?;
+        Some(WorktreeStamp(stat))
+    }
+
     pub fn working_content(
         &self,
         file: &WorkingFile,
@@ -607,7 +614,36 @@ fn parse_history(output: &[u8]) -> Result<Vec<Commit>> {
     Ok(commits)
 }
 
-fn read_worktree_file(root: &Path, path: &Path, limit: usize) -> Result<Vec<u8>> {
+pub struct WorktreeStamp(rustix::fs::Stat);
+
+impl PartialEq for WorktreeStamp {
+    fn eq(&self, other: &Self) -> bool {
+        let a = &self.0;
+        let b = &other.0;
+        (
+            a.st_dev,
+            a.st_ino,
+            a.st_size,
+            a.st_mtime,
+            a.st_mtime_nsec,
+            a.st_ctime,
+            a.st_ctime_nsec,
+        ) == (
+            b.st_dev,
+            b.st_ino,
+            b.st_size,
+            b.st_mtime,
+            b.st_mtime_nsec,
+            b.st_ctime,
+            b.st_ctime_nsec,
+        )
+    }
+}
+
+fn open_worktree_parent<'a>(
+    root: &Path,
+    path: &'a Path,
+) -> Result<(rustix::fd::OwnedFd, &'a OsStr)> {
     use rustix::fs::{Mode, OFlags, open, openat};
     let directory = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::DIRECTORY;
     let mut parent = open(root, directory, Mode::empty())?;
@@ -620,25 +656,31 @@ fn read_worktree_file(root: &Path, path: &Path, limit: usize) -> Result<Vec<u8>>
             parent = openat(&parent, name, directory, Mode::empty())?;
             continue;
         }
-        // Never follow links or block on a FIFO if a path was replaced after status.
-        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
-        let file = fs::File::from(
-            openat(&parent, name, flags, Mode::empty())
-                .context("Could not open working-tree file without following links")?,
-        );
-        ensure!(
-            file.metadata()?.is_file(),
-            "Not a regular working-tree file"
-        );
-        let mut bytes = Vec::new();
-        file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-        ensure!(
-            bytes.len() <= limit,
-            "Working-tree file exceeds the viewer limit ({limit} bytes)"
-        );
-        return Ok(bytes);
+        return Ok((parent, name));
     }
     bail!("Missing working-tree path")
+}
+
+fn read_worktree_file(root: &Path, path: &Path, limit: usize) -> Result<Vec<u8>> {
+    use rustix::fs::{Mode, OFlags, openat};
+    let (parent, name) = open_worktree_parent(root, path)?;
+    // Never follow links or block on a FIFO if a path was replaced after status.
+    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC | OFlags::NONBLOCK;
+    let file = fs::File::from(
+        openat(&parent, name, flags, Mode::empty())
+            .context("Could not open working-tree file without following links")?,
+    );
+    ensure!(
+        file.metadata()?.is_file(),
+        "Not a regular working-tree file"
+    );
+    let mut bytes = Vec::new();
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    ensure!(
+        bytes.len() <= limit,
+        "Working-tree file exceeds the viewer limit ({limit} bytes)"
+    );
+    Ok(bytes)
 }
 
 fn parse_working_files(bytes: &[u8]) -> Result<Vec<WorkingFile>> {

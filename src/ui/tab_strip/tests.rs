@@ -28,11 +28,16 @@ fn strip_renders_in_tab_order_and_close_is_a_separate_click_target() {
                             id: 1,
                             path: Some(Path::new("repo-a")),
                             changes: 0,
+                            indicator: Indicator::default(),
                         },
                         TabLabel {
                             id: 2,
                             path: Some(Path::new("repo-b")),
                             changes: 3,
+                            indicator: Indicator {
+                                flash: 0.5,
+                                bell: 1.0,
+                            },
                         },
                     ]
                     .into_iter(),

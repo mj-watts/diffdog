@@ -5,7 +5,7 @@ use super::{
     working_tree::{WorkingBytes, WorkingSelection},
 };
 use crate::{
-    git::{PAGE_SIZE, Ref, Repo, WorkingFile},
+    git::{PAGE_SIZE, Ref, Repo, WorkingFile, WorktreeStamp},
     navigation::Target,
 };
 use anyhow::Result;
@@ -21,8 +21,13 @@ const BACKGROUND_CHECK_INTERVAL: Duration = Duration::from_secs(6);
 
 pub(super) struct Snapshot {
     refs: Result<Vec<Ref>>,
-    working_files: Option<Result<Vec<WorkingFile>>>,
+    working_files: Option<Result<WorkingSnapshot>>,
     working_preview: Option<(WorkingSelection, WorkingBytes)>,
+}
+
+struct WorkingSnapshot {
+    files: Vec<WorkingFile>,
+    stamps: Vec<Option<WorktreeStamp>>,
 }
 
 impl RepoView {
@@ -45,6 +50,9 @@ impl RepoView {
         self.file_search = Default::default();
         self.working_files = None;
         self.working_counts = None;
+        self.working_stamps = None;
+        self.repo_changes_detected = false;
+        self.attention = Default::default();
         self.snapshot = None;
         self.next_check = None;
         self.commits.clear();
@@ -124,18 +132,15 @@ impl RepoView {
         let Some(repo) = self.repo.clone() else {
             return;
         };
-        let interval = if active {
+        let foreground = active && super::shell::window_focused(ctx);
+        let interval = if foreground {
             CHECK_INTERVAL
         } else {
             BACKGROUND_CHECK_INTERVAL
         };
-        let focused = ctx.input(|i| i.focused);
-        if !focused {
-            self.next_check = None;
-        }
         // Apply updates only between user-driven jobs, with no open ref menu
         // whose cursor or choices could move underneath the user.
-        if self.pending.is_some() || (active && egui::Popup::is_any_open(ctx)) {
+        if self.pending.is_some() || (foreground && egui::Popup::is_any_open(ctx)) {
             return;
         }
         if let Some(receiver) = &self.snapshot {
@@ -159,10 +164,11 @@ impl RepoView {
                             self.reload_history(ctx, repo, Some(refs));
                             return;
                         }
+                        self.repo_changes_detected = true;
                         self.refs = refs;
                         self.reference = reference;
                     }
-                    self.apply_working_snapshot(
+                    self.accept_working_snapshot(
                         ctx,
                         snapshot.working_files,
                         snapshot.working_preview,
@@ -174,9 +180,6 @@ impl RepoView {
                 Err(mpsc::TryRecvError::Empty) => return,
                 Err(mpsc::TryRecvError::Disconnected) => self.snapshot = None,
             }
-        }
-        if !focused {
-            return;
         }
         let now = Instant::now();
         if let Some(next) = self.next_check
@@ -190,7 +193,7 @@ impl RepoView {
         let (sender, receiver) = mpsc::channel();
         self.snapshot = Some(receiver);
         let has_working_tree = self.has_working_tree;
-        let watched = if active {
+        let watched = if foreground {
             self.working_selection().map(|selection| {
                 let previous = self
                     .working_bytes
@@ -205,10 +208,17 @@ impl RepoView {
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let refs = repo.refs();
-            let working_files = has_working_tree.then(|| repo.working_files());
+            let working_files = has_working_tree.then(|| {
+                let files = repo.working_files()?;
+                let stamps = files
+                    .iter()
+                    .map(|file| repo.working_file_stamp(file))
+                    .collect();
+                Ok(WorkingSnapshot { files, stamps })
+            });
             let working_preview = watched.and_then(|(selection, previous)| {
-                let files = working_files.as_ref()?.as_ref().ok()?;
-                files.contains(&selection.file).then(|| {
+                let status = working_files.as_ref()?.as_ref().ok()?;
+                status.files.contains(&selection.file).then(|| {
                     let bytes = selection.read(&repo, previous.as_deref());
                     (selection, bytes)
                 })
@@ -224,6 +234,35 @@ impl RepoView {
                 ctx.request_repaint();
             }
         });
+    }
+
+    fn accept_working_snapshot(
+        &mut self,
+        ctx: &egui::Context,
+        status: Option<Result<WorkingSnapshot>>,
+        preview: Option<(WorkingSelection, WorkingBytes)>,
+    ) {
+        let status = status.map(|result| {
+            result.map(|WorkingSnapshot { files, stamps }| {
+                if let Some(old) = &self.working_stamps {
+                    self.repo_changes_detected |= *old != stamps
+                        || self
+                            .working_files
+                            .as_ref()
+                            .and_then(|files| files.as_ref().ok())
+                            .is_some_and(|old| *old != files);
+                }
+                self.working_stamps = Some(stamps);
+                files
+            })
+        });
+        if let Some((selection, bytes)) = &preview
+            && self.working_selection().as_ref() == Some(selection)
+            && let (Some(Ok(old)), Ok(new)) = (&self.working_bytes, bytes)
+        {
+            self.repo_changes_detected |= old != new;
+        }
+        self.apply_working_snapshot(ctx, status, preview);
     }
 
     pub(super) fn history(&mut self, ctx: &egui::Context, reference: usize, append: bool) {

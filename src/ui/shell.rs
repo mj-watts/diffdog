@@ -39,6 +39,12 @@ pub(super) fn set_ui_font(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+pub(super) fn window_focused(ctx: &egui::Context) -> bool {
+    // `App::logic` can run while the window is hidden. Only raw window state,
+    // not the last painted frame's input, is refreshed in that case.
+    ctx.input(|input| input.raw.focused && input.viewport().minimized != Some(true))
+}
+
 pub(super) fn pick_repository() -> Option<PathBuf> {
     rfd::FileDialog::new()
         .set_title("Open a Git repository")

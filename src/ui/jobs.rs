@@ -73,6 +73,7 @@ impl RepoView {
                     self.restore_selection(ctx);
                 }
                 Ok(Loaded::Refresh(refs, reference, history, more)) => {
+                    self.repo_changes_detected |= refs != self.refs;
                     let selection = self.selected.map(|i| &self.commits[i]);
                     let keep = selection.and_then(|old| {
                         history

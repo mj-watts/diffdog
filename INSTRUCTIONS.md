@@ -2,9 +2,9 @@
 
 ## Repositories and tabs
 
-Use **Open Repository…** or **+** to open a local Git repository. Double-click unused space in the tab bar to open the repository picker in a new tab. Hover over a tab to see its full path. The orange badge counts uncommitted files, including in background tabs. When Diffdog reopens, it restores your tabs, active tab, and each tab’s selected commit and file.
+Use **Open Repository…** or **+** to open a local Git repository. Double-click unused space in the tab bar to open the repository picker in a new tab. Hover over a tab to see its full path. The orange badge counts uncommitted files, including in background tabs. When Diffdog detects a repository change, the tab briefly flashes white and shows a bell. The bell stays on a background tab until you select it; on the active tab it fades after about five seconds. When Diffdog reopens, it restores your tabs, active tab, and each tab’s selected commit and file.
 
-Diffdog starts at the current checkout. Use the history dropdown to browse another local branch or tag. The app checks for local changes periodically while focused and when you return to it. Use **Refresh** to check immediately. Neither action fetches from a remote.
+Diffdog starts at the current checkout. Use the history dropdown to browse another local branch or tag. Diffdog checks for local changes while it’s running, including when the window is unfocused or minimized. It checks less often in the background and checks again when you return. Use **Refresh** to check immediately. Neither action fetches from a remote.
 
 ## Current files and search
 
