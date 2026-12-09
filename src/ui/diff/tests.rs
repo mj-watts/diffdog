@@ -3,6 +3,64 @@ use crate::structural::Line;
 use eframe::egui::Color32;
 
 #[test]
+fn git_patch_can_copy_a_text_selection_instead_of_the_whole_patch() {
+    let ctx = egui::Context::default();
+    let patch = Ok("@@ -1 +1 @@\n-old text\n+new text\n".to_owned());
+    let frame = |events| {
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(600.0, 260.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| show_patch(ui, egui::IdSalt::new("test patch"), &patch),
+        );
+        output.textures_delta.clear();
+        output
+    };
+    let output = frame(vec![]);
+    let mut texts = Vec::new();
+    for shape in &output.shapes {
+        super::super::test_support::collect_text(&shape.shape, &mut texts);
+    }
+    let line = texts
+        .into_iter()
+        .find(|line| line.galley.text() == "+new text")
+        .unwrap();
+    let cursor_pos = |index: usize| {
+        line.pos
+            + line
+                .galley
+                .pos_from_cursor(egui::text::CCursor::new(index))
+                .center()
+                .to_vec2()
+    };
+    let (start, end) = (cursor_pos(1), cursor_pos(4));
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(vec![egui::Event::PointerMoved(start), button(start, true)]);
+    frame(vec![egui::Event::PointerMoved(end)]);
+    frame(vec![button(end, false)]);
+    let output = frame(vec![egui::Event::Copy]);
+    assert!(
+        output
+            .platform_output
+            .commands
+            .iter()
+            .any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "new")),
+        "{:?}",
+        output.platform_output.commands
+    );
+}
+
+#[test]
 fn image_diff_uploads_each_side_once() {
     let preview = Preview(std::array::from_fn(|_| Side::Image {
         pixels: Arc::new(egui::ColorImage::filled([16, 16], Color32::RED)),

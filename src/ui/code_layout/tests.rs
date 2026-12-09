@@ -37,7 +37,11 @@ fn pane_titles_align_with_code_and_only_changed_gutters_are_colored() {
         ];
         let layout = CodeLayout::build(ui, &rows, 500.0, true, None);
         layout.paint_titles(ui);
-        ScrollArea::vertical().show_viewport(ui, |ui, viewport| layout.paint(ui, viewport, None));
+        ScrollArea::vertical().show_viewport(ui, |ui, viewport| {
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(layout.width, layout.height), egui::Sense::hover());
+            layout.paint(ui, rect, viewport, None, None);
+        });
     });
     output.textures_delta.clear();
     let mut texts = Vec::new();
@@ -63,6 +67,81 @@ fn pane_titles_align_with_code_and_only_changed_gutters_are_colored() {
     ] {
         assert_eq!(find(contents).fallback_color, color);
     }
+}
+
+#[test]
+fn readable_diff_drag_copies_original_text_from_only_one_side() {
+    let ctx = egui::Context::default();
+    let line = |number, text: &str| Line {
+        number,
+        text: text.into(),
+        changes: Vec::new(),
+    };
+    let rows = [
+        Row {
+            old: Some(line(1, "x\tcafé")),
+            new: Some(line(1, "after")),
+        },
+        Row {
+            old: None,
+            new: Some(line(2, "inserted row")),
+        },
+        Row {
+            old: Some(line(2, "final")),
+            new: Some(line(3, "different")),
+        },
+    ];
+    let mut selection = None;
+    let mut frame = |events| {
+        let mut points = [pos2(0.0, 0.0); 2];
+        let mut output = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    pos2(0.0, 0.0),
+                    vec2(600.0, 260.0),
+                )),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                let layout =
+                    CodeLayout::build(ui, &rows, CodeLayout::available_width(ui), true, None);
+                let origin = ui.next_widget_position();
+                let first = &layout.lines[0].old.as_ref().unwrap().galley;
+                let after_x = layout.pane_origins(origin.x)[1];
+                points = [
+                    origin
+                        + vec2(
+                            GUTTER + first.pos_from_cursor(egui::text::CCursor::new(1)).left(),
+                            9.0,
+                        ),
+                    pos2(after_x + 60.0, origin.y + layout.lines[2].y + 9.0),
+                ];
+                layout.show(
+                    ui,
+                    egui::Id::unique("diff selection test"),
+                    None,
+                    None,
+                    &rows,
+                    &mut selection,
+                );
+            },
+        );
+        output.textures_delta.clear();
+        (points, output.platform_output.commands)
+    };
+    let ([start, end], _) = frame(vec![]);
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    frame(vec![egui::Event::PointerMoved(start), button(start, true)]);
+    frame(vec![egui::Event::PointerMoved(end)]);
+    frame(vec![button(end, false)]);
+    let (_, commands) = frame(vec![egui::Event::Copy]);
+    assert!(commands.iter().any(|command| matches!(command, egui::OutputCommand::CopyText(text) if text == "\tcafé\nfinal")), "{commands:?}");
 }
 
 #[test]
@@ -134,7 +213,13 @@ fn syntax_mode_shades_contiguous_changes_across_wrapping_and_blank_lines() {
             after,
         ));
         let viewport = egui::Rect::from_min_size(pos2(0.0, 0.0), vec2(300.0, layout.height));
-        layout.paint(ui, viewport, None);
+        layout.paint(
+            ui,
+            egui::Rect::from_min_size(origin, viewport.size()),
+            viewport,
+            None,
+            None,
+        );
     });
     output.textures_delta.clear();
     let tints: Vec<_> = output

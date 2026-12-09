@@ -135,6 +135,7 @@ impl RepoView {
             });
             if show_raw != self.show_raw {
                 self.show_raw = show_raw;
+                self.diff_selection = None;
                 if show_raw {
                     self.request_patch(ui.ctx());
                 }
@@ -183,6 +184,7 @@ impl RepoView {
                     ui.checkbox(colour_syntax, "Colour syntax");
                     if ui.checkbox(&mut self.show_all, "Full file").changed() {
                         self.layout = None;
+                        self.diff_selection = None;
                     }
                 });
                 if navigation != 0 {
@@ -232,12 +234,16 @@ impl RepoView {
                         // egui clamps after painting, so clamp before showing the scroll area.
                         jump_offset(y, layout.height(), ui.available_height())
                     });
-                layout.show(
+                if layout.show(
                     ui,
                     ui.make_persistent_id(("code-view", id)),
                     offset,
                     self.active_change,
-                );
+                    rows,
+                    &mut self.diff_selection,
+                ) {
+                    self.keyboard = Some(Target::Diff);
+                }
             }
         }
     }
@@ -351,7 +357,13 @@ fn show_patch(ui: &mut Ui, id: egui::IdSalt, patch: &Result<String>) {
             changes.add(before, index as f32 * stride..(index + 1) as f32 * stride);
         }
     }
-    let scroll = ScrollArea::both().id_salt(id).auto_shrink([false, false]);
+    let scroll = ScrollArea::both()
+        .id_salt(id)
+        .auto_shrink([false, false])
+        .scroll_source(
+            egui::scroll_area::ScrollSource::SCROLL_BAR
+                | egui::scroll_area::ScrollSource::MOUSE_WHEEL,
+        );
     minimap::show(ui, id, &changes, scroll, None, |scroll, ui| {
         scroll.show_rows(ui, row_height, lines.len(), |ui, range| {
             for line in &lines[range] {
@@ -361,7 +373,7 @@ fn show_patch(ui: &mut Ui, id: egui::IdSalt, patch: &Result<String>) {
                 } else if line.starts_with("@@") {
                     text = text.strong();
                 }
-                ui.add(egui::Label::new(text).extend());
+                ui.add(egui::Label::new(text).extend().selectable(true));
             }
         })
     });

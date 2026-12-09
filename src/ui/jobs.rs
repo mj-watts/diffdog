@@ -45,6 +45,18 @@ impl RepoView {
     }
 
     pub(super) fn receive(&mut self, ctx: &egui::Context) {
+        if let Some(action) = &self.local_file_action {
+            match action.try_recv() {
+                Ok(result) => {
+                    self.local_file_action = None;
+                    if let Err(error) = result {
+                        self.error = Some(format!("{error:#}"));
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.local_file_action = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => {}
+            }
+        }
         while let Ok((serial, result)) = self.receiver.try_recv() {
             if serial != self.serial {
                 continue;
@@ -120,6 +132,7 @@ impl RepoView {
                     self.raw = patch;
                     self.summary.clear_selection();
                     self.layout = None;
+                    self.diff_selection = None;
                     self.syntax = Default::default();
                     self.jump = None;
                     self.active_change = None;

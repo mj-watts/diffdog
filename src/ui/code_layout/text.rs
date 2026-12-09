@@ -90,14 +90,39 @@ pub(super) fn code_job(line: &Line, width: f32, normal: Color32, changed: Color3
     job
 }
 
+fn escaped(ch: char) -> bool {
+    ch.is_control()
+        || matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}')
+}
+
+pub(super) fn source_byte(text: &str, character: usize) -> usize {
+    let mut displayed = 0;
+    for (byte, ch) in text.char_indices() {
+        let width = if ch == '\t' {
+            4
+        } else if escaped(ch) {
+            ch.escape_unicode().count()
+        } else {
+            1
+        };
+        if character < displayed + width {
+            return if character - displayed > width / 2 {
+                byte + ch.len_utf8()
+            } else {
+                byte
+            };
+        }
+        displayed += width;
+    }
+    text.len()
+}
+
 fn display_code(text: &str) -> String {
     let mut display = String::with_capacity(text.len());
     for ch in text.chars() {
         if ch == '\t' {
             display.push_str("    ");
-        } else if ch.is_control()
-            || matches!(ch, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{200E}' | '\u{200F}' | '\u{061C}')
-        {
+        } else if escaped(ch) {
             display.extend(ch.escape_unicode());
         } else {
             display.push(ch);
