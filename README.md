@@ -15,4 +15,4 @@ open dist/Diffdog.app
 
 To keep Diffdog in Applications, drag `dist/Diffdog.app` there in Finder. The build script bundles Difftastic, so there’s nothing else to install at runtime.
 
-[Read the instructions](INSTRUCTIONS.md) for browsing, keyboard shortcuts, and optional summaries with Claude.
+[Read the instructions](INSTRUCTIONS.md) for browsing, keyboard shortcuts, and optional summaries with Claude. See [Contributing](CONTRIBUTING.md) for local development and tests.

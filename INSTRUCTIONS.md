@@ -73,4 +73,4 @@ The summary appears above the diff and stays in that repository tab while Diffdo
 
 On an Apple Silicon Mac with Git, the Xcode Command Line Tools, and Rust 1.95 or later, run `./scripts/package-macos.sh` from the project root. The script downloads and verifies the pinned Difftastic release, bundles it with Diffdog, and creates `dist/Diffdog.app` and `dist/Diffdog-arm64.zip`. The app is ad hoc signed for personal use, not notarized for public distribution. It uses `/usr/bin/git` at runtime.
 
-For development, set `DIFFDOG_DIFFT` to a local Difftastic 0.72.0 executable. Run `cargo run -- /path/to/repo` to open a checkout directly, or `cargo test --locked` to run the tests. With `DIFFDOG_DIFFT` set, the structural tests also exercise the actual engine.
+For local development, tests, and pull requests, see [Contributing](CONTRIBUTING.md).
