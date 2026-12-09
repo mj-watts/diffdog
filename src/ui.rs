@@ -2,6 +2,7 @@ mod code_layout;
 mod commit_details;
 mod current;
 mod diff;
+mod editor;
 mod file_tree;
 mod files;
 mod history;
@@ -80,6 +81,7 @@ struct RepoView {
     jump: Option<usize>,
     active_change: Option<usize>,
     layout: Option<CodeLayout>,
+    diff_selection: Option<code_layout::Selection>,
     syntax: diff::SyntaxCache,
     keyboard: Option<Target>,
     arrows: Vec<Direction>,
@@ -92,6 +94,7 @@ struct RepoView {
     serial: u64,
     pending: Option<&'static str>,
     error: Option<String>,
+    local_file_action: Option<mpsc::Receiver<Result<()>>>,
 }
 
 impl RepoView {
@@ -133,6 +136,7 @@ impl RepoView {
             jump: None,
             active_change: None,
             layout: None,
+            diff_selection: None,
             syntax: diff::SyntaxCache::default(),
             keyboard: Some(Target::Open),
             arrows: Vec::new(),
@@ -145,6 +149,7 @@ impl RepoView {
             serial: 0,
             pending: None,
             error: None,
+            local_file_action: None,
         }
     }
 

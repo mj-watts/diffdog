@@ -107,6 +107,7 @@ impl RepoView {
         self.jump = None;
         self.active_change = None;
         self.layout = None;
+        self.diff_selection = None;
         self.syntax = Default::default();
     }
 

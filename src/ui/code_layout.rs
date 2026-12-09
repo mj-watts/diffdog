@@ -1,4 +1,8 @@
+mod selection;
 mod text;
+
+pub(super) use selection::Selection;
+use selection::Side;
 
 use super::minimap;
 use crate::structural::{Line, Row};
@@ -176,18 +180,35 @@ impl CodeLayout {
         id: egui::Id,
         offset: Option<f32>,
         active: Option<usize>,
-    ) {
+        rows: &[Row],
+        selection: &mut Option<Selection>,
+    ) -> bool {
         let scroll = ScrollArea::vertical()
             .id_salt(id)
             .auto_shrink([false, false])
+            .animated(false)
+            .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
+        let selection_id = id.with("selection");
         minimap::show(ui, id, &self.changes, scroll, offset, |scroll, ui| {
-            scroll.show_viewport(ui, |ui, viewport| self.paint(ui, viewport, active))
+            scroll.show_viewport(ui, |ui, viewport| {
+                let (rect, _) =
+                    ui.allocate_exact_size(vec2(self.width, self.height), egui::Sense::hover());
+                self.interact_selection(ui, selection_id, rect, rows, selection);
+                self.paint(ui, rect, viewport, active, *selection);
+            })
         });
+        ui.memory(|m| m.has_focus(selection_id))
     }
 
-    fn paint(&self, ui: &mut Ui, viewport: egui::Rect, active: Option<usize>) {
-        let (rect, _) = ui.allocate_exact_size(vec2(self.width, self.height), egui::Sense::hover());
+    fn paint(
+        &self,
+        ui: &Ui,
+        rect: egui::Rect,
+        viewport: egui::Rect,
+        active: Option<usize>,
+        selection: Option<Selection>,
+    ) {
         let colors = ui.visuals();
         let painter = ui.painter_at(rect);
         let start = self
@@ -258,9 +279,21 @@ impl CodeLayout {
                         pos2(x + GUTTER, y),
                         vec2(self.width / 2.0 - GUTTER - 5.0, row.height),
                     );
+                    let mut galley = cell.galley.clone();
+                    let side = if before { Side::Before } else { Side::After };
+                    if let Some(range) = selection.zip(row.index).and_then(|(selection, index)| {
+                        selection.range(index, side, galley.text().chars().count())
+                    }) {
+                        egui::text_selection::visuals::paint_text_selection(
+                            &mut galley,
+                            colors,
+                            &range,
+                            None,
+                        );
+                    }
                     painter.with_clip_rect(cell_clip).galley(
                         pos2(x + GUTTER, y + 2.0),
-                        cell.galley.clone(),
+                        galley,
                         colors.text_color(),
                     );
                 } else {

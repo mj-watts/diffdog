@@ -37,6 +37,7 @@ impl RepoView {
         selection: Option<Selection>,
     ) {
         self.repo = None;
+        self.local_file_action = None;
         self.refs.clear();
         self.has_working_tree = false;
         self.show_working_tree = false;

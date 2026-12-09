@@ -1,6 +1,7 @@
 use super::{
     RepoView,
     commit_details::show_commit_details,
+    editor::{self, FileAction},
     file_tree::{
         FILE_ROW_HEIGHT, FileRow, compact_rows, file_status, group_files, paint_tree_guides,
         show_directory_row, show_visible_rows, toggle_directory, tree_indent, visible_rows,
@@ -176,24 +177,53 @@ impl RepoView {
         if std::mem::take(&mut self.file_search.focus_requested) {
             ui.memory_mut(|m| m.request_focus(id));
         }
-        let search = ui
-            .add(
-                egui::TextEdit::singleline(&mut self.file_search.query)
-                    .id(id)
-                    .hint_text("Search files by name or path…")
-                    .desired_width(f32::INFINITY),
-            )
-            .on_hover_text("Find files (⌘F)");
+        let (search, clear) = ui
+            .horizontal(|ui| {
+                let icon_width = ui.spacing().interact_size.y.max(24.0);
+                let text_width =
+                    (ui.available_width() - icon_width - ui.spacing().item_spacing.x).max(0.0);
+                let search = ui
+                    .add_sized(
+                        [text_width, icon_width],
+                        egui::TextEdit::singleline(&mut self.file_search.query)
+                            .id(id)
+                            .hint_text("Search files by name or path…")
+                            .desired_width(text_width),
+                    )
+                    .on_hover_text("Find files (⌘F)");
+                let enabled = !self.file_search.query.is_empty();
+                let clear = ui
+                    .scope(|ui| {
+                        ui.spacing_mut().button_padding.x = 0.0;
+                        ui.add_enabled(
+                            enabled,
+                            egui::Button::new("×").min_size(vec2(icon_width, icon_width)),
+                        )
+                    })
+                    .inner
+                    .on_hover_text("Clear file search");
+                clear.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::Button, enabled, "Clear file search")
+                });
+                (search, clear.clicked())
+            })
+            .inner;
         self.file_search.input_id = Some(search.id);
-        if search.gained_focus() {
+        if search.gained_focus() || clear {
             self.pause_pane_navigation();
         }
-        if search.changed() {
+        if clear {
+            self.file_search.query.clear();
+            search.request_focus();
+        }
+        let changed = search.changed() || clear;
+        if changed {
             self.refresh_file_search();
             self.refresh_history_search();
             ui.ctx().request_repaint();
         }
-        let submit = self.pending != Some(REFRESHING)
+        let submit = !clear
+            && self.pending != Some(REFRESHING)
             && (search.has_focus() || search.lost_focus())
             && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if submit {
@@ -208,7 +238,7 @@ impl RepoView {
                 self.choose_file(ui.ctx(), index);
             }
         }
-        search.changed()
+        changed
     }
 
     pub(super) fn files_panel(&mut self, ui: &mut Ui) {
@@ -290,6 +320,7 @@ impl RepoView {
     fn show_file_tree(&mut self, ui: &mut Ui) {
         let mut selected = None;
         let mut toggle = None;
+        let mut file_action = None;
         // Borrow the backing fields directly so row widgets can also update selection.
         let searching = self.file_search.active();
         let rows: Vec<_> = if searching {
@@ -364,7 +395,8 @@ impl RepoView {
                             let keyboard_row = self.keyboard == Some(Target::File(*index));
                             if keyboard_row
                                 && self.reveal_focus
-                                && ui.clip_rect().contains_rect(response.rect)
+                                && ui.clip_rect().y_range().contains(response.rect.top())
+                                && ui.clip_rect().y_range().contains(response.rect.bottom())
                             {
                                 response.request_focus();
                                 self.reveal_focus = false;
@@ -379,11 +411,72 @@ impl RepoView {
                                 self.keyboard = Some(Target::File(*index));
                                 selected = Some(*index);
                             }
+                            response.context_menu(|ui| {
+                                let root = self
+                                    .repo
+                                    .as_ref()
+                                    .filter(|_| self.has_working_tree)
+                                    .map(|repo| repo.0.as_path());
+                                let path = root
+                                    .and_then(|root| editor::available_path(root, &file.new_path));
+                                let editable = root
+                                    .zip(path.as_deref())
+                                    .is_some_and(|(root, path)| editor::can_edit(root, path));
+                                let reveal = ui.add_enabled(
+                                    path.is_some(),
+                                    egui::Button::new("Show in Finder"),
+                                );
+                                let edit = ui.add_enabled(
+                                    editable,
+                                    egui::Button::new(editor::edit_label(ui.ctx())),
+                                );
+                                let choose = ui.add_enabled(
+                                    editable,
+                                    egui::Button::new("Open in Editor (Choose…)"),
+                                );
+                                let action = if reveal.clicked() {
+                                    Some((FileAction::Reveal, false))
+                                } else if edit.clicked() || choose.clicked() {
+                                    Some((FileAction::Edit, choose.clicked()))
+                                } else {
+                                    None
+                                };
+                                if let Some((action, choose)) = action {
+                                    file_action = Some((action, choose, file.new_path.clone()));
+                                    ui.close();
+                                }
+                            });
                         });
                     }
                 }
             }
         });
+        if let Some((action, choose, path)) = file_action
+            && let Some(repo) = &self.repo
+        {
+            let command = (if choose {
+                editor::choose_editor(ui.ctx())
+            } else {
+                Ok(true)
+            })
+            .and_then(|open| {
+                open.then(|| editor::command(ui.ctx(), action, &repo.0, &path))
+                    .transpose()
+            });
+            match command {
+                Ok(Some(command)) => {
+                    let (sender, receiver) = std::sync::mpsc::channel();
+                    self.local_file_action = Some(receiver);
+                    let ctx = ui.ctx().clone();
+                    std::thread::spawn(move || {
+                        let _ = sender.send(editor::launch(command));
+                        ctx.request_repaint();
+                    });
+                }
+                Ok(None) => {}
+                Err(error) => self.error = Some(format!("{error:#}")),
+            }
+        }
         if let Some(path) = toggle {
             toggle_directory(&mut self.collapsed_dirs, path);
             if let Some(Target::File(index)) = self.keyboard
@@ -444,6 +537,46 @@ mod tests {
         );
         view.restore_file_query(String::new());
         assert_eq!([0, 1, 2].map(|i| view.commit_is_dimmed(i)), [false; 3]);
+    }
+
+    #[test]
+    fn clear_search_button_removes_the_filter_and_focuses_search() {
+        let ctx = egui::Context::default();
+        let mut view = RepoView::with_engine(Err("unused".into()));
+        view.restore_file_query("some file".into());
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    view.file_search_bar(ui);
+                },
+            );
+            output.textures_delta.clear();
+            output
+        };
+        let output = frame(Vec::new());
+        let mut texts = Vec::new();
+        for shape in &output.shapes {
+            collect_text(&shape.shape, &mut texts);
+        }
+        let cross = texts
+            .into_iter()
+            .find(|text| text.galley.text() == "×")
+            .unwrap();
+        let pos = cross.pos + cross.galley.size() / 2.0;
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![egui::Event::PointerMoved(pos), button(true)]);
+        frame(vec![button(false)]);
+        assert!(view.saved_file_query().is_empty());
+        assert!(view.file_search.has_focus(&ctx));
     }
 
     #[test]
@@ -583,7 +716,7 @@ mod tests {
                     .into_iter()
                     .find(|text| text.galley.text() == name)
                     .unwrap_or_else(|| panic!("{name} not rendered"));
-                let focused = focused.expect("file focus");
+                let focused = focused.unwrap_or_else(|| panic!("no focus for {name}"));
                 assert!(
                     focused.rect.contains(text.pos),
                     "wrong row focused for {name}: {:?}, text {:?}",

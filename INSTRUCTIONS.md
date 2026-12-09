@@ -9,9 +9,10 @@ Diffdog starts at the current checkout. Use the history dropdown to browse anoth
 ## Current files and search
 
 - Select **Current files** to browse tracked and non-ignored untracked files as they are on disk, regardless of the selected branch or tag.
-- Type a filename or part of a path into **Search files** to filter the file list. Commits that did not change a matching path are dimmed but still selectable. Merge commits are checked against their first parent.
+- Type a filename or part of a path into **Search files** to filter the file list. Click **×** to clear the search. Commits that did not change a matching path are dimmed but still selectable. Merge commits are checked against their first parent.
 - Open a file to read syntax-coloured source or preview a supported image. Markdown (`.md` and `.markdown`) opens rendered, with syntax-coloured fenced code and a **Copy** button. Choose **Source** to read the original text. Markdown previews do not load linked images or open external links.
 - Choose **File history** to see commits affecting the open file from the current checkout’s `HEAD`. Diffdog follows renames where Git detects them. Use **Refresh** to reload the current file list and preview after editing on disk.
+- Right-click a file row for **Show in Finder**, **Open in Editor**, or **Open in Editor (Choose…)**. The last option lets you pick an installed app, opens the file in it, and remembers it for next time. The menu then shows the app’s name, such as **Open in Visual Studio Code**. Until you choose an app, **Open in Editor** uses the system default text editor. These actions use the file on disk, not a historical copy, and are unavailable when that path no longer exists.
 
 ## Working tree and commit history
 
@@ -27,6 +28,7 @@ The history lists counts of modified, added, and deleted files. Untracked files 
 
 - Use **Previous** and **Next** to jump between changes, or **Full file** to expand all unchanged context. Diffdog disables a jump button when there’s no change in that direction.
 - Turn on **Colour syntax** for syntax colours and subtle red and green change backgrounds. Diffdog remembers the setting.
+- Drag across text in either **Before** or **After** and press **⌘C** to copy it. The selection stays on the side where you started and skips folded rows. You can also select text in **Git patch** or use **Copy patch** for the whole patch.
 - Use **Git patch** to see the exact line-oriented change. **No syntax changes detected** doesn’t necessarily mean behaviour is unchanged. Diffdog labels unsupported syntax and parser fallbacks; other binary and non-regular files go to Git patch details.
 
 ### Image previews
