@@ -57,6 +57,8 @@ pub struct App {
     strip_controls: Vec<egui::Id>,
     clock: Instant,
     window_focused: bool,
+    #[cfg(target_os = "macos")]
+    window_display: crate::window_display::WindowDisplay,
 }
 
 impl App {
@@ -65,6 +67,10 @@ impl App {
         shell::set_ui_font(&cc.egui_ctx);
         shell::style_buttons(&cc.egui_ctx);
         let mut app = Self::with_engine(Engine::discover().map_err(|error| format!("{error:#}")));
+        #[cfg(target_os = "macos")]
+        {
+            app.window_display = crate::window_display::WindowDisplay::restore(cc);
+        }
         if let Some(storage) = cc.storage {
             app.restore_session(&cc.egui_ctx, storage);
         }
@@ -89,6 +95,8 @@ impl App {
             strip_controls: Vec::new(),
             clock: Instant::now(),
             window_focused: false,
+            #[cfg(target_os = "macos")]
+            window_display: Default::default(),
         }
     }
 
@@ -254,6 +262,8 @@ impl App {
 impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         self.save_session(storage);
+        #[cfg(target_os = "macos")]
+        self.window_display.save(storage);
     }
 
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {

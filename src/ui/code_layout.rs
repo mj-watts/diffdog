@@ -178,7 +178,7 @@ impl CodeLayout {
         &self,
         ui: &mut Ui,
         id: egui::Id,
-        offset: Option<f32>,
+        scroll_request: Option<minimap::Scroll>,
         active: Option<usize>,
         rows: &[Row],
         selection: &mut Option<Selection>,
@@ -190,14 +190,21 @@ impl CodeLayout {
             .scroll_source(egui::scroll_area::ScrollSource::MOUSE_WHEEL)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
         let selection_id = id.with("selection");
-        minimap::show(ui, id, &self.changes, scroll, offset, |scroll, ui| {
-            scroll.show_viewport(ui, |ui, viewport| {
-                let (rect, _) =
-                    ui.allocate_exact_size(vec2(self.width, self.height), egui::Sense::hover());
-                self.interact_selection(ui, selection_id, rect, rows, selection);
-                self.paint(ui, rect, viewport, active, *selection);
-            })
-        });
+        minimap::show(
+            ui,
+            id,
+            &self.changes,
+            scroll,
+            scroll_request,
+            |scroll, ui| {
+                scroll.show_viewport(ui, |ui, viewport| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(self.width, self.height), egui::Sense::hover());
+                    self.interact_selection(ui, selection_id, rect, rows, selection);
+                    self.paint(ui, rect, viewport, active, *selection);
+                })
+            },
+        );
         ui.memory(|m| m.has_focus(selection_id))
     }
 

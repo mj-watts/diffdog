@@ -2,7 +2,7 @@
 
 ## Repositories and tabs
 
-Use **Open Repository…** or **+** to open a local Git repository. Double-click unused space in the tab bar to open the repository picker in a new tab. Hover over a tab to see its full path. The orange badge counts uncommitted files, including in background tabs. When Diffdog detects a repository change, the tab briefly flashes white and shows a bell. The bell stays on a background tab until you select it; on the active tab it fades after about five seconds. When Diffdog reopens, it restores your tabs, active tab, and each tab’s selected commit and file.
+Use **Open Repository…** or **+** to open a local Git repository. Double-click unused space in the tab bar to open the repository picker in a new tab. Hover over a tab to see its full path. The orange badge counts uncommitted files, including in background tabs. When Diffdog detects a repository change, the tab briefly flashes white and shows a bell. The bell stays on a background tab until you select it; on the active tab it fades after about five seconds. When Diffdog reopens, it restores your tabs, active tab, and each tab’s selected commit and file. It also reopens on the last display if it’s still connected.
 
 Diffdog starts at the current checkout. Use the history dropdown to browse another local branch or tag. Diffdog checks for local changes while it’s running, including when the window is unfocused or minimized. It checks less often in the background and checks again when you return. Use **Refresh** to check immediately. Neither action fetches from a remote.
 
@@ -48,7 +48,7 @@ Changed PNG, JPEG, GIF, WebP, BMP, TIFF, and ICO files can be previewed side by 
 | **Return** in file search | Open the first result. |
 | **Escape** in file search | Return focus to the previous pane without clearing the query. |
 | **⌘A**, then **Delete** or **Backspace** in file search | Clear the query. |
-| **↑ / ↓** | Move through history or file rows. In the diff pane, jump between changes. |
+| **↑ / ↓** | Move through history or file rows. In the readable diff, jump between changes or scroll half a page if there’s no further change in that direction. |
 | **→ / ←** | Move between panes. Moving right into the file pane focuses the selected file or the first visible file. |
 | **Space** or **Return** | Activate the focused item. |
 | **/** | Review a Claude summary request for the displayed file or selected diff chunk. |

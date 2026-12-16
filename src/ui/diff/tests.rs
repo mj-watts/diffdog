@@ -107,6 +107,83 @@ fn image_diff_uploads_each_side_once() {
 }
 
 #[test]
+fn arrows_glide_half_pages_without_changing_the_selection() {
+    let ctx = egui::Context::default();
+    let mut view = RepoView::with_engine(Err("unused".into()));
+    view.repo = Some(crate::git::Repo(std::env::temp_dir()));
+    view.files.push(crate::git::File {
+        status: "A".into(),
+        old_path: "added.txt".into(),
+        new_path: "added.txt".into(),
+        old: None,
+        new: None,
+    });
+    view.file = Some(0);
+    view.keyboard = Some(Target::Diff);
+    view.view = Some(View::Rows {
+        label: "Added".into(),
+        rows: (1..=100)
+            .map(|number| Row {
+                old: None,
+                new: Some(Line {
+                    number,
+                    text: format!("added line {number}"),
+                    changes: vec![(0, 5)],
+                }),
+            })
+            .collect(),
+    });
+    let mut render = |time, key, presses| {
+        let mut input = egui::RawInput {
+            time: Some(time),
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                vec2(640.0, 380.0),
+            )),
+            events: (0..presses)
+                .map(|i| egui::Event::Key {
+                    key,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: i != 0,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect(),
+            ..Default::default()
+        };
+        view.intercept_arrows(&ctx, &mut input);
+        let mut output = ctx.run_ui(input, |ui| {
+            view.navigate(ui.ctx());
+            view.diff_panel(ui, &mut false);
+        });
+        output.textures_delta.clear();
+        assert_eq!(view.active_change, Some(0));
+        let mut texts = Vec::new();
+        for shape in &output.shapes {
+            super::super::test_support::collect_text(&shape.shape, &mut texts);
+        }
+        texts
+            .into_iter()
+            .find(|text| text.galley.text() == "added line 10")
+            .unwrap()
+            .pos
+            .y
+    };
+    let start = render(0.0, egui::Key::ArrowDown, 1);
+    assert_eq!(render(0.1, egui::Key::ArrowDown, 1), start);
+    let midway = render(0.15, egui::Key::ArrowDown, 0);
+    let down = render(0.4, egui::Key::ArrowDown, 0);
+    assert!(down < midway && midway < start);
+    // After the headers, roughly 300 px of the 380 px window is scrollable.
+    assert!((125.0..=175.0).contains(&(start - down)));
+    assert_eq!(render(0.5, egui::Key::ArrowUp, 1), down);
+    let midway = render(0.55, egui::Key::ArrowUp, 0);
+    assert!(down < midway && midway < start);
+    assert_eq!(render(0.8, egui::Key::ArrowUp, 0), start);
+    assert_eq!(render(0.9, egui::Key::ArrowUp, 4), start);
+}
+
+#[test]
 fn change_jumps_never_scroll_past_the_content() {
     assert_eq!(jump_offset(10.0, 2000.0, 500.0), 0.0);
     assert_eq!(jump_offset(800.0, 2000.0, 500.0), 766.0);

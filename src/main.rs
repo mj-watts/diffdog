@@ -6,6 +6,8 @@ mod structural;
 mod summary;
 mod syntax;
 mod ui;
+#[cfg(target_os = "macos")]
+mod window_display;
 
 fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
