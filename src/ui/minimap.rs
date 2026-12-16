@@ -28,12 +28,17 @@ impl Changes {
     }
 }
 
+pub(super) enum Scroll {
+    To(f32),
+    By(f32),
+}
+
 pub(super) fn show(
     ui: &mut Ui,
     id: Id,
     changes: &Changes,
     mut scroll: ScrollArea,
-    offset: Option<f32>,
+    request: Option<Scroll>,
     show_content: impl FnOnce(ScrollArea, &mut Ui) -> ScrollAreaOutput<()>,
 ) {
     let size = ui.available_size_before_wrap();
@@ -58,12 +63,26 @@ pub(super) fn show(
         .ctx()
         .data(|data| data.get_temp::<Motion>(motion_id))
         .unwrap_or_default();
-    if let Some(target) = offset {
-        if let Some(geometry) = state.geometry {
-            state.glide_to(now, target.clamp(0.0, geometry.max_offset()));
-        } else {
-            state.direct = Some(target);
+    match request {
+        Some(Scroll::To(target)) => {
+            if let Some(geometry) = state.geometry {
+                state.glide_to(now, target.clamp(0.0, geometry.max_offset()));
+            } else {
+                state.direct = Some(target);
+            }
         }
+        Some(Scroll::By(delta)) if let Some(geometry) = state.geometry => {
+            // Count each repeat from the pending destination, not the current animation frame.
+            let from = state
+                .direct
+                .or(state.glide.map(|glide| glide.to))
+                .unwrap_or(state.offset);
+            let target = (from + delta).clamp(0.0, geometry.max_offset());
+            if target != from {
+                state.glide_to(now, target);
+            }
+        }
+        _ => {}
     }
     if wheel && ui.rect_contains_pointer(code) {
         state.glide = None;
@@ -143,21 +162,28 @@ pub(super) fn show(
     let painter = ui.painter_at(track);
     let visuals = ui.visuals();
     painter.rect_filled(track, 2.0, visuals.extreme_bg_color);
-    if max_offset > 0.0 {
-        let alpha = if response.hovered() || response.dragged() {
-            0.32
-        } else {
-            0.22
-        };
-        painter.rect_filled(thumb, 2.0, visuals.text_color().gamma_multiply(alpha));
-        response.on_hover_cursor(egui::CursorIcon::ResizeVertical);
-    }
     for ((before, spans), x) in [(true, &changes.0[0]), (false, &changes.0[1])]
         .into_iter()
         .zip([track.left() + 2.0, track.center().x])
     {
         let color = diff_color(before, visuals.dark_mode).gamma_multiply(0.74);
         paint_marks(&painter, track, geometry, x, spans, color);
+    }
+    if max_offset > 0.0 {
+        let alpha = if response.hovered() || response.dragged() {
+            0.53
+        } else {
+            0.39
+        };
+        let color = visuals.text_color();
+        painter.rect(
+            thumb,
+            2.0,
+            color.gamma_multiply(alpha),
+            egui::Stroke::new(1.0, color.gamma_multiply(alpha + 0.15)),
+            egui::StrokeKind::Inside,
+        );
+        response.on_hover_cursor(egui::CursorIcon::ResizeVertical);
     }
 }
 

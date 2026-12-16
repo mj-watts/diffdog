@@ -93,8 +93,8 @@ impl RepoView {
                 self.reveal_focus = true;
             } else if target == Target::Diff {
                 match direction {
-                    Direction::Up => self.jump_change(-1),
-                    Direction::Down => self.jump_change(1),
+                    Direction::Up => self.jump_change(-1, true),
+                    Direction::Down => self.jump_change(1, true),
                     _ => {}
                 }
             }
@@ -134,7 +134,7 @@ impl RepoView {
                 if let Some(i) = self.active_change {
                     self.jump = Some(i);
                 } else {
-                    self.jump_change(1);
+                    self.jump_change(1, false);
                 }
             }
             _ => {}

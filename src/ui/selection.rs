@@ -105,6 +105,7 @@ impl RepoView {
         self.show_raw = false;
         self.show_all = false;
         self.jump = None;
+        self.diff_scroll_steps = 0;
         self.active_change = None;
         self.layout = None;
         self.diff_selection = None;

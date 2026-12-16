@@ -58,7 +58,7 @@ impl SyntaxCache {
 }
 
 impl RepoView {
-    pub(super) fn jump_change(&mut self, direction: i32) {
+    pub(super) fn jump_change(&mut self, direction: i32, scroll_at_boundary: bool) {
         if self.show_raw {
             return;
         }
@@ -68,6 +68,9 @@ impl RepoView {
         if let Some(index) = next_change(rows, self.active_change, direction) {
             self.jump = Some(index);
             self.active_change = Some(index);
+            self.diff_scroll_steps = 0;
+        } else if scroll_at_boundary {
+            self.diff_scroll_steps += direction;
         }
     }
 
@@ -226,18 +229,24 @@ impl RepoView {
                 }
                 let layout = self.layout.as_ref().unwrap();
                 layout.paint_titles(ui);
-                let offset = self
+                let viewport = ui.available_height();
+                let delta = std::mem::take(&mut self.diff_scroll_steps) as f32 * viewport / 2.0;
+                let scroll = self
                     .jump
                     .take()
                     .and_then(|jump| layout.row_y(jump))
                     .map(|y| {
                         // egui clamps after painting, so clamp before showing the scroll area.
-                        jump_offset(y, layout.height(), ui.available_height())
-                    });
+                        let target = jump_offset(y, layout.height(), viewport) + delta;
+                        minimap::Scroll::To(
+                            target.clamp(0.0, (layout.height() - viewport).max(0.0)),
+                        )
+                    })
+                    .or_else(|| (delta != 0.0).then_some(minimap::Scroll::By(delta)));
                 if layout.show(
                     ui,
                     ui.make_persistent_id(("code-view", id)),
-                    offset,
+                    scroll,
                     self.active_change,
                     rows,
                     &mut self.diff_selection,
